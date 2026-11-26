@@ -6,7 +6,7 @@ import base64
 import binascii
 from dataclasses import dataclass
 
-from cloudflare import AsyncCloudflare
+import httpx
 
 from app.core.config import Settings, get_settings
 
@@ -29,6 +29,7 @@ class ImageGenService:
 
     MIN_STEPS = 1
     MAX_STEPS = 8
+    _BASE_URL = "https://api.cloudflare.com/client/v4"
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or get_settings()
@@ -67,18 +68,28 @@ class ImageGenService:
             raise ValueError(f"steps must be between {self.MIN_STEPS} and {self.MAX_STEPS}.")
 
         account_id, api_token = self._validate_config()
-        model_name = (model or self._settings.cloudflare_image_model).strip()
+        model_name = (model or self._settings.cloudflare_image_model).strip().lstrip("/")
+        url = f"{self._BASE_URL}/accounts/{account_id}/ai/run/{model_name}"
+        payload: dict[str, object] = {"prompt": cleaned_prompt}
+        if "flux" in model_name.lower():
+            payload["steps"] = steps
+        else:
+            payload["num_steps"] = steps
 
         try:
-            async with AsyncCloudflare(api_token=api_token) as client:
-                response = await client.ai.run(
-                    model_name=model_name,
-                    account_id=account_id,
-                    prompt=cleaned_prompt,
-                    steps=steps,
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                response = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {api_token}"},
+                    json=payload,
                 )
-        except Exception as exc:
-            raise ImageGenError(f"Cloudflare image generation failed: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise ImageGenError(f"Cloudflare image generation request failed: {exc}") from exc
+
+        if response.status_code >= 400:
+            raise ImageGenError(
+                f"Cloudflare image generation failed (HTTP {response.status_code}): {response.text}"
+            )
 
         image_bytes, content_type = self._extract_image_bytes(response)
         if not image_bytes:
@@ -91,22 +102,34 @@ class ImageGenService:
         )
 
     @staticmethod
-    def _extract_image_bytes(response: object) -> tuple[bytes, str]:
-        """Extract raw image bytes from a Cloudflare AI response (base64 JSON or raw bytes)."""
-        if isinstance(response, (bytes, bytearray)):
-            return bytes(response), "image/png"
-
-        image_b64: str | None = None
-        if hasattr(response, "image"):
-            image_b64 = getattr(response, "image")
-        elif isinstance(response, dict):
-            image_b64 = response.get("image")
-
-        if not isinstance(image_b64, str) or not image_b64:
-            raise ImageGenError("Unexpected response format from Cloudflare AI: missing 'image' field.")
+    def _extract_image_bytes(response: httpx.Response) -> tuple[bytes, str]:
+        """Extract raw image bytes from an HTTP response (base64 JSON or raw image bytes)."""
+        resp_content_type = response.headers.get("content-type", "").lower()
+        if resp_content_type.startswith("image/"):
+            return response.content, resp_content_type.split(";")[0].strip()
 
         try:
-            return base64.b64decode(image_b64, validate=True), "image/jpeg"
-        except (binascii.Error, ValueError) as exc:
-            raise ImageGenError("Cloudflare AI returned invalid base64 image data.") from exc
+            body = response.json()
+        except ValueError:
+            if response.content:
+                return response.content, "image/png"
+            raise ImageGenError("Cloudflare returned an unreadable image response.")
 
+        image_b64: str | None = None
+        if isinstance(body, dict):
+            result = body.get("result")
+            if isinstance(result, dict):
+                image_b64 = result.get("image")
+            elif isinstance(body.get("image"), str):
+                image_b64 = body["image"]
+
+        if not isinstance(image_b64, str) or not image_b64:
+            raise ImageGenError("Cloudflare returned an unexpected image response format.")
+
+        try:
+            raw = base64.b64decode(image_b64, validate=True)
+        except binascii.Error as exc:
+            raise ImageGenError("Cloudflare returned invalid base64 image data.") from exc
+
+        content_type = "image/png" if raw.startswith(b"\x89PNG") else "image/jpeg"
+        return raw, content_type

@@ -26,26 +26,23 @@ class Asset(BaseModel, table=True):
     asset_type: AssetType = Field(index=True)
     storage_provider: str = Field(default="r2")
     storage_key: str = Field(unique=True, index=True)
-    mime_type: str
+    asset_url: str | None=None
+    mime_type: str | None
     file_size: int | None = None
-    width: int | None = None
-    height: int | None = None
     metadata_json: dict = Field(
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default="{}"),
     )
 
 
-class PanelAsset(BaseModel, table=True):
-    """Links a comic panel to one of possibly many asset revisions."""
+class PageAsset(BaseModel, table=True):
+    """Links a comic page 1-to-1 to its generated image asset."""
 
-    __tablename__ = "panel_assets"
+    __tablename__ = "page_assets"
 
-    panel_id: uuid.UUID = Field(foreign_key="comic_panels.id", index=True)
+    page_id: uuid.UUID = Field(foreign_key="comic_pages.id", unique=True, index=True)
     asset_id: uuid.UUID = Field(foreign_key="assets.id", index=True)
     asset_role: str = Field(default="final")
-    revision_number: int = Field(default=1)
-    is_current: bool = Field(default=False)
     approval_status: ApprovalStatus = Field(default=ApprovalStatus.PENDING)
 
 

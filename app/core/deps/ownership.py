@@ -9,7 +9,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.models.character import Character
 from app.core.models.narrative import Chapter, Scene
-from app.core.models.production import ComicPanel
+from app.core.models.production import ComicPage, ComicPanel
 from app.core.models.story import Story
 from app.core.models.world import World, WorldLocation, WorldLore
 
@@ -77,7 +77,10 @@ async def get_owned_panel(
     panel = await session.get(ComicPanel, panel_id)
     if panel is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Panel not found")
-    await get_owned_scene(session, panel.scene_id, owner_id)
+    page = await session.get(ComicPage, panel.page_id)
+    if page is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Panel not found")
+    await get_owned_scene(session, page.scene_id, owner_id)
     return panel
 
 

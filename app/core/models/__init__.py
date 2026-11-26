@@ -1,6 +1,6 @@
 """Central registry of all StoryLua SQLModel database tables and enums."""
 
-from app.core.models.asset import AIJob, Asset, GenerationUsage, PanelAsset
+from app.core.models.asset import AIJob, Asset, GenerationUsage, PageAsset
 from app.core.models.base import BaseModel, utc_now
 from app.core.models.character import (
     Character,
@@ -39,7 +39,7 @@ __all__ = [
     "ComicPanel",
     "ConversationMessage",
     "GenerationUsage",
-    "PanelAsset",
+    "PageAsset",
     "PanelDialogue",
     "Scene",
     "Story",

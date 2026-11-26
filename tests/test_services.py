@@ -52,28 +52,36 @@ def test_image_gen_success_base64_and_bytes() -> None:
     raw_bytes = b"\xff\xd8\xff\xe0fake-jpeg"
     b64 = base64.b64encode(raw_bytes).decode()
 
+    json_resp = MagicMock()
+    json_resp.status_code = 200
+    json_resp.headers = {"content-type": "application/json"}
+    json_resp.json.return_value = {"success": True, "result": {"image": b64}}
+
     mock_client = MagicMock()
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
-    mock_client.ai.run = AsyncMock(return_value=SimpleNamespace(image=b64))
+    mock_client.post = AsyncMock(return_value=json_resp)
 
     svc = ImageGenService(_cf_settings())
-    with patch("app.core.services.image_gen.AsyncCloudflare", return_value=mock_client):
+    with patch("app.core.services.image_gen.httpx.AsyncClient", return_value=mock_client):
         result = asyncio.run(svc.generate_image("a cyberpunk lizard", steps=4))
 
     assert result.data == raw_bytes
     assert result.content_type == "image/jpeg"
     assert result.model == "@cf/black-forest-labs/flux-1-schnell"
-    mock_client.ai.run.assert_awaited_once_with(
-        model_name="@cf/black-forest-labs/flux-1-schnell",
-        account_id="acc-123",
-        prompt="a cyberpunk lizard",
-        steps=4,
+    mock_client.post.assert_awaited_once_with(
+        "https://api.cloudflare.com/client/v4/accounts/acc-123/ai/run/@cf/black-forest-labs/flux-1-schnell",
+        headers={"Authorization": "Bearer tok-456"},
+        json={"prompt": "a cyberpunk lizard", "steps": 4},
     )
 
     # Also verify raw bytes response (e.g. SDXL-Lightning)
-    mock_client.ai.run = AsyncMock(return_value=b"\x89PNG\r\n\x1a\n")
-    with patch("app.core.services.image_gen.AsyncCloudflare", return_value=mock_client):
+    png_resp = MagicMock()
+    png_resp.status_code = 200
+    png_resp.headers = {"content-type": "image/png"}
+    png_resp.content = b"\x89PNG\r\n\x1a\n"
+    mock_client.post = AsyncMock(return_value=png_resp)
+    with patch("app.core.services.image_gen.httpx.AsyncClient", return_value=mock_client):
         png_res = asyncio.run(svc.generate_image("a shadow", model="@cf/bytedance/stable-diffusion-xl-lightning"))
     assert png_res.data == b"\x89PNG\r\n\x1a\n"
     assert png_res.content_type == "image/png"
@@ -125,7 +133,7 @@ def test_llm_service_validation_and_generation() -> None:
     with pytest.raises(LLMError, match="not configured"):
         asyncio.run(svc_no_key.generate("Tell me a story", ConceptStub))
 
-    svc = LLMService(_cf_settings(google_api_key="gem-key", gemini_model="gemini-2.5-flash"))
+    svc = LLMService(_cf_settings(google_api_key="gem-key", gemini_model="gemini-3.5-flash-lite"))
     with pytest.raises(ValueError, match="Prompt must not be empty"):
         asyncio.run(svc.generate("   ", ConceptStub))
     with pytest.raises(ValueError, match="temperature must be between"):

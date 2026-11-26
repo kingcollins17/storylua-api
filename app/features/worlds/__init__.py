@@ -1,2 +1,0 @@
-"""Worldbuilding feature package."""
-

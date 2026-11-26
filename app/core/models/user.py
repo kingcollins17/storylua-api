@@ -13,8 +13,13 @@ class User(BaseModel, table=True):
 
     __tablename__ = "users"
 
-    email: EmailStr = Field(index=True, unique=True, max_length=255)
+    email: EmailStr | None = Field(
+        default=None,
+        index=True,
+        unique=True,
+        nullable=True,
+        max_length=255,
+    )
     full_name: str | None = Field(default=None, max_length=255)
-    is_active: bool = Field(default=True)
-    hashed_password: str = Field(nullable=False)
+    hashed_password: str | None = Field(default=None, nullable=True)
 

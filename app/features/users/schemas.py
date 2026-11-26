@@ -9,17 +9,24 @@ from pydantic import BaseModel, EmailStr, Field
 class UserBase(BaseModel):
     """Shared user attributes."""
 
-    email: EmailStr = Field(max_length=255)
+    email: EmailStr | None = Field(default=None, max_length=255)
     full_name: str | None = Field(default=None, max_length=255)
-    is_active: bool = True
 
 
 class UserCreate(BaseModel):
     """Payload for creating a user."""
 
-    email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
+    email: EmailStr | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=128)
     full_name: str | None = Field(default=None, max_length=255)
+
+
+class UserUpdate(BaseModel):
+    """Payload for updating a user's profile and recovery credentials."""
+
+    email: EmailStr | None = Field(default=None, max_length=255)
+    full_name: str | None = Field(default=None, max_length=255)
+    password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class UserPublic(UserBase):

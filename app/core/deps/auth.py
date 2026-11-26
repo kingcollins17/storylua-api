@@ -5,7 +5,7 @@ from uuid import UUID
 
 import jwt
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2PasswordBearer
 from pydantic import BaseModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -15,11 +15,15 @@ from app.core.models.user import User
 from app.core.security import decode_access_token
 
 settings = get_settings()
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.api_v1_prefix}/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(
+    tokenUrl=f"{settings.api_v1_prefix}/auth/login",
+    auto_error=False,
+)
 oauth2_scheme_optional = OAuth2PasswordBearer(
     tokenUrl=f"{settings.api_v1_prefix}/auth/login",
     auto_error=False,
 )
+bearer_scheme = HTTPBearer(auto_error=False)
 
 CREDENTIALS_EXCEPTION = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -69,18 +73,30 @@ async def _resolve_actor_from_token(token: str, session: AsyncSession) -> Actor:
 
     if token_type == "access":
         user = await session.get(User, subject_id)
-        if user is None or not user.is_active:
+        if user is None:
             raise CREDENTIALS_EXCEPTION
         return Actor(user=user)
 
     raise CREDENTIALS_EXCEPTION
 
 
+async def _extract_token(
+    oauth_token: Annotated[str | None, Depends(oauth2_scheme_optional)],
+    bearer_creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+) -> str | None:
+    """Extract Bearer token from either HTTPBearer or OAuth2PasswordBearer."""
+    if bearer_creds is not None and bearer_creds.credentials:
+        return bearer_creds.credentials
+    return oauth_token
+
+
 async def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
+    token: Annotated[str | None, Depends(_extract_token)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> User:
-    """Require an authenticated, active user (rejects guest tokens)."""
+    """Require an authenticated user (rejects guest tokens)."""
+    if token is None:
+        raise CREDENTIALS_EXCEPTION
     actor = await _resolve_actor_from_token(token, session)
     if actor.user is None:
         raise CREDENTIALS_EXCEPTION
@@ -88,7 +104,7 @@ async def get_current_user(
 
 
 async def get_current_actor(
-    token: Annotated[str | None, Depends(oauth2_scheme_optional)],
+    token: Annotated[str | None, Depends(_extract_token)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Actor:
     """Resolve an optional Bearer token into an Actor (signed-in user, guest, or anonymous)."""

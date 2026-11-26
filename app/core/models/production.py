@@ -74,30 +74,65 @@ class StoryboardPanel(BaseModel, table=True):
     continuity_notes: str | None = None
 
 
+class ComicPage(BaseModel, table=True):
+    """A comic page mapped 1-to-1 to a Scene and directly to a generated page image."""
+
+    __tablename__ = "comic_pages"
+    __table_args__ = (
+        UniqueConstraint("chapter_id", "page_number", name="uq_chapter_page_number"),
+    )
+
+    scene_id: uuid.UUID = Field(foreign_key="scenes.id", unique=True, index=True)
+    chapter_id: uuid.UUID = Field(foreign_key="chapters.id", index=True)
+    page_number: int
+    page_layout: dict = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False, server_default="{}"),
+    )
+    generation_prompt: str | None = None
+    rendered_asset_id: uuid.UUID | None = Field(
+        default=None, foreign_key="assets.id"
+    )
+    status: str = Field(default="draft")
+    revision_number: int = Field(default=1)
+
+
 class ComicPanel(BaseModel, table=True):
-    """A generated comic panel tied to a scene and optionally a storyboard spec."""
+    """A panel description within a ComicPage (does not map directly to an image)."""
 
     __tablename__ = "comic_panels"
     __table_args__ = (
-        Index("ix_comic_panel_scene_order", "scene_id", "panel_number"),
+        UniqueConstraint("page_id", "panel_number", name="uq_page_panel_number"),
+        Index("ix_comic_panel_page_order", "page_id", "panel_number"),
     )
 
-    scene_id: uuid.UUID = Field(foreign_key="scenes.id", index=True)
+    page_id: uuid.UUID = Field(foreign_key="comic_pages.id", index=True)
     storyboard_panel_id: uuid.UUID | None = Field(
         default=None, foreign_key="storyboard_panels.id", index=True
     )
     panel_number: int
-    status: PanelStatus = Field(default=PanelStatus.PLANNED, index=True)
-    approval_status: ApprovalStatus = Field(default=ApprovalStatus.PENDING)
-    current_asset_id: uuid.UUID | None = Field(
-        default=None, foreign_key="assets.id"
+    description: str = Field(default="")
+    camera_angle: str | None = None
+    camera_distance: str | None = None
+    characters_present: list[str] = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False, server_default="[]"),
+    )
+    actions: list[str] = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False, server_default="[]"),
+    )
+    expressions: dict = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False, server_default="{}"),
     )
     layout: dict = Field(
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default="{}"),
     )
-    generation_prompt: str | None = None
-    revision_number: int = Field(default=1)
+    continuity_notes: str | None = None
+    status: PanelStatus = Field(default=PanelStatus.PLANNED, index=True)
+    approval_status: ApprovalStatus = Field(default=ApprovalStatus.PENDING)
 
 
 class PanelDialogue(BaseModel, table=True):
@@ -124,27 +159,6 @@ class PanelDialogue(BaseModel, table=True):
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default="{}"),
     )
-
-
-class ComicPage(BaseModel, table=True):
-    """An assembled comic page rendered from one or more panels."""
-
-    __tablename__ = "comic_pages"
-    __table_args__ = (
-        UniqueConstraint("chapter_id", "page_number", name="uq_chapter_page_number"),
-    )
-
-    chapter_id: uuid.UUID = Field(foreign_key="chapters.id", index=True)
-    page_number: int
-    page_layout: dict = Field(
-        default_factory=dict,
-        sa_column=Column(JSONB, nullable=False, server_default="{}"),
-    )
-    rendered_asset_id: uuid.UUID | None = Field(
-        default=None, foreign_key="assets.id"
-    )
-    status: str = Field(default="draft")
-    revision_number: int = Field(default=1)
 
 
 class ComicExport(BaseModel, table=True):

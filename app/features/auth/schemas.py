@@ -2,6 +2,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field
 
+from app.features.users.schemas import UserPublic
+
 
 class TokenResponse(BaseModel):
     """JWT access token response."""
@@ -17,8 +19,14 @@ class GuestTokenResponse(TokenResponse):
 
 
 class RegisterRequest(BaseModel):
-    """Payload for registering a new user account."""
+    """Payload for registering a new user account (all fields optional for guest-first signup)."""
 
-    email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
+    email: EmailStr | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=128)
     full_name: str | None = Field(default=None, max_length=255)
+
+
+class RegisterResponse(TokenResponse):
+    """Registration response containing the created user and JWT access token."""
+
+    user: UserPublic
