@@ -1,0 +1,28 @@
+[project]
+name = "storylua-api"
+version = "0.1.0"
+description = "FastAPI backend for Storylua using SQLModel, asyncpg, and JWT authentication."
+requires-python = ">=3.12"
+dependencies = [
+    "aioboto3>=13.0.0",
+    "asyncpg>=0.32.0",
+    "cloudflare>=4.0.0",
+    "fastapi[standard]>=0.165.0",
+    "greenlet>=3.0.0",
+    "langchain>=0.3.0",
+    "langchain-google-genai>=2.0.0",
+    "pwdlib[argon2]>=0.4.2",
+    "pydantic-settings>=2.16.3",
+    "pyjwt[crypto]>=2.15.1",
+    "sqlmodel>=0.0.50",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

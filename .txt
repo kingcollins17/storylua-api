@@ -1,0 +1,113 @@
+For **StoryLua, I'd strongly recommend PostgreSQL**. Honestly, I wouldn't overthink this choice.
+
+StoryLua isn't just storing users and generated images. It has a deeply connected creative structure: stories, characters, worlds, plot arcs, chapters, scenes, panels, dialogue, revisions, AI generation jobs, and relationships between all of them.
+
+PostgreSQL handles that really well, while also giving us flexibility for AI-generated content.
+
+## **Why PostgreSQL instead of MongoDB or Firebase?**
+
+[Postgresql Logo PNG Transparent With Clear Background ID 473068 |  TOPpng](https://images.openai.com/static-rsc-4/x6sDZ8oKI9URixQ5E82vqCQV1aR38qK7E8n0HKggx6_cD8G7QtlPuHlyO99GalHPJOycjs41bPgfrRTqdHFqayPWJl57hxNttQynREzHXSUSsui_zVAB_ssyc1xdm_msJ5GiDzf23C9Z2RuuoyVCc6J0AbuAqX5Aul_x1J78q2I?purpose=inline)
+
+**PostgreSQL — my choice**
+
+Best fit
+
+Relational structure for stories and characters, JSONB for flexible AI outputs, transactions, constraints and powerful querying.
+
+[Snapdocs Benefits | Comparably](https://images.openai.com/static-rsc-4/r1BcaME0xm3SjE4NTBdxujcVAgMuvQwLR6znw1AKo4Iw6D7xp11umvGsBdyMllCeny1ha8SJwLmtnKQDicEiNLoQzcfzyxG6g4y3KgRXf_Cye69_I8JAbRKUuX5JvIg_MkWna0NpV2wZWp7eiRUMtH7SMk3dazKKSt_EtGb7gsM?purpose=inline)
+
+**MongoDB**
+
+Good for flexible document structures, but StoryLua has many interconnected entities. PostgreSQL can already handle flexible JSON documents while retaining relational integrity.
+
+[Firebase color icon in PNG, SVG](https://images.openai.com/static-rsc-4/MScrU19a-6I0F9eIY3ff1kxhMI_Tqi3DFdtN_dAbwVeHoQxGal7bodxHIdsCFKPLrPuqNhWUkHnL_NqraUSAdx9qq4lENsG8hNPWK3Me1HkXeo6aVX32P5AsLsol0hpEoSNSwtNY5fgB411ph-L7PJWi6gdW5F-YADYNHO_aNZE?purpose=inline)
+
+**Firebase Firestore**
+
+Great for certain realtime and mobile-first applications, but story relationships, complex queries, versions, and production workflows would make its document-oriented structure less natural for this project.
+
+PostgreSQL's `JSONB` is particularly useful for StoryLua because AI-generated character profiles, story outlines and panel specifications may evolve as we improve the product. We can store these as structured JSON while still querying and indexing them.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.postgresql.org\&sz=32)
+
+PostgreSQL+1
+
+
+
+# **14. The database structure I'd actually use**
+
+I'd use PostgreSQL, but not store every part of a story in a single document.
+
+| Table                  | What it stores                                   |
+| ---------------------- | ------------------------------------------------ |
+| `users`                | User accounts and profile                        |
+| `stories`              | Project title, premise, genre, status, art style |
+| `story_versions`       | Story revisions and snapshots                    |
+| `story_conversations`  | Guided discovery messages and answers            |
+| `story_decisions`      | Approved creative decisions                      |
+| `characters`           | Character profiles                               |
+| `character_references` | Approved character images and variations         |
+| `worlds`               | Setting, rules, locations, lore                  |
+| `chapters`             | Chapter information                              |
+| `scenes`               | Scene descriptions, events and dialogue          |
+| `storyboards`          | Approved panel plans                             |
+| `panels`               | Panel instructions, order and generation state   |
+| `assets`               | Images, thumbnails, references and exports       |
+| `generation_jobs`      | AI jobs, status, errors and retries              |
+| `generation_usage`     | Token and image costs                            |
+| `comic_exports`        | PDFs and export formats                          |
+
+The actual images should **not** live inside PostgreSQL as binary blobs.
+
+Store them in object storage like Cloudflare R2, and store their metadata and storage keys in PostgreSQL.
+
+# **15. My recommended setup for StoryLua**
+
+## **The stack I'd personally use**
+
+[Docker Hub Container Image Library | App Containerization](https://images.openai.com/static-rsc-4/Pole4xk5FkyhFJxxWDBh3yHjF1pQlxteoZyEQA0ykJQSPxLpLcdTrKWhkIQ2-SeCQp9ObINiyVMBFzoUkAM9P9RUAWW761nUuSEzxGOPsF9Keb0OX7HGw8IiQD84tSEoRfxnWrmYPSxGM1Bq9IBWZrT-EGb7Ta0uoZ1t6-qsVoY?purpose=inline)
+
+**PostgreSQL**
+
+Main database
+
+[Exploring Cloudflare R2 Storage: A Cost-Effective Alternative to S3 - DEV Community](https://images.openai.com/static-rsc-4/SBh69Qrd6p40-bqIUa-c0bf5lMnBe2B2k2a5jrC1M4urE3iCx9OGSCnKwB28nE4W4Y1rs8HKB803cZJrvDRSmwZz6GjZKPaGN7HAfgmU2DputiySRD-WvuVeMAYCzu45p27-XuHhHnL7VaUjApdmOvUf4Iec4xyaVCI07NQW0nU?purpose=inline)
+
+**Cloudflare R2**
+
+Images, character references, exports and generated assets
+
+[Redis Logo PNG Vector (SVG) Free Download](https://images.openai.com/static-rsc-4/epIZvTJqrn11fZoyLAql3XQvzvr05WTs4k_hS-9tdnMQyi9Nak_EpGx1d16Qeud3z3mmGKrPzkfB8l4M10kTA8OEXwDm6CtTKKvBDOawlkZbKJwF8Jjm3IiHXcBUIohDPkufesDQyxMCNKXpFH79YSUkxtDVtdaR-HKvPqdpBXw?purpose=inline)
+
+**Redis**
+
+Job queues, caching and temporary state
+
+**FastAPI + SQLAlchemy**
+
+Backend and database access
+
+[Introduction to celery — A distributed task queue | by Muvvala Venkata Aravinda Satvik | Medium](https://images.openai.com/static-rsc-4/yEpXlGqf_43vDuFTfNhBXC7O3UHc-S8EdDAxEAJmLKDC8sGx7JSptjcZXD_4pWssH8toqNx-vuJ5WdlaZFaRQPaf5C0c-xxmoklwp0zHbVmIf_LePhoGTWoaAQwzS_nrsDrdywqBTPueh-88Sa56TeKyD2ZBgsr1PT-crq21oyk?purpose=inline)
+
+**Celery**
+
+Background AI and image generation jobs
+
+For your initial development, you could even run PostgreSQL locally using Docker and move to hosted PostgreSQL when you deploy.
+
+## **Final verdict**
+
+**PostgreSQL + JSONB + Cloudflare R2 is the combination I'd choose for StoryLua.**
+
+It gives you:
+
+- Strong relationships between story entities.
+- Flexible AI-generated structures.
+- Reliable saving and versioning.
+- Efficient queries.
+- A straightforward Python backend.
+- A scalable foundation without needing multiple databases from day one.
+
+I wouldn't add MongoDB, Firebase, vector databases or other database technologies yet. Start with PostgreSQL, build the actual product, and introduce additional infrastructure only when a real requirement demands it.
+
+If you want, our next step could be to design the **complete StoryLua PostgreSQL schema**, including tables, relationships, enums, indexes and SQLModel models, ready to start implementing in FastAPI.  Design the StoryLua database schema

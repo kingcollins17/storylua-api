@@ -1,0 +1,2 @@
+"""Characters feature package."""
+
