@@ -538,6 +538,9 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
                 async def upload_generated_image(self, data: bytes, **kwargs: object) -> FakeUploaded:
                     return FakeUploaded()
 
+                async def download_bytes(self, key: str) -> bytes:
+                    return b"fake-ref-png-bytes"
+
             app.dependency_overrides[get_image_gen_service] = lambda: FakeImageGenService()
             app.dependency_overrides[get_storage_service] = lambda: FakeStorageService()
 
@@ -565,9 +568,17 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
 
             # Direct comic page render endpoint (uses page + all panels to generate 1 image)
             class FakePageImageGen:
-                async def generate_image(self, prompt: str, *, steps: int = 4) -> FakeGeneratedImage:
+                async def generate_image(
+                    self,
+                    prompt: str,
+                    *,
+                    steps: int = 4,
+                    reference_images: list[bytes] | None = None,
+                ) -> FakeGeneratedImage:
                     assert "Panel 1:" in prompt
                     assert "Inspector Vance" in prompt
+                    assert "input_image_0 is Inspector Vance" in prompt
+                    assert reference_images == [b"fake-ref-png-bytes"]
                     return FakeGeneratedImage()
 
             app.dependency_overrides[get_image_gen_service] = lambda: FakePageImageGen()
@@ -577,7 +588,7 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
                 headers={"Authorization": f"Bearer {guest_token}"},
                 json={"steps": 4},
             )
-            assert render_res.status_code == 201
+            assert render_res.status_code == 201, render_res.text
             rendered_page = render_res.json()["data"]
             assert rendered_page["scene_id"] == scene_id
             assert rendered_page["rendered_asset_url"] == "https://cdn.example.com/stories/test/char/ref.png"

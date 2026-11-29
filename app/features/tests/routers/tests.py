@@ -38,7 +38,7 @@ class ImageGenTestRequest(BaseModel):
         max_length=2000,
     )
     steps: int = Field(default=4, ge=1, le=8)
-    model: str | None = None
+    model: str | None = Field(default=None, examples=[None])
     upload_to_r2: bool = False
 
 

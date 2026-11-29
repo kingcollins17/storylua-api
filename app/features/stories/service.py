@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any
 from uuid import UUID
@@ -28,6 +29,8 @@ from app.core.models.world import World, WorldLocation, WorldLore
 from app.core.schemas import PaginatedData
 from app.core.services.image_gen import ImageGenService
 from app.core.services.storage import StorageService
+
+logger = logging.getLogger(__name__)
 from app.features.stories.schemas import (
     ArcRead,
     ChapterFull,
@@ -478,6 +481,76 @@ def build_comic_page_prompt(
     return "\n".join(parts)
 
 
+async def _collect_scene_character_references(
+    session: AsyncSession,
+    storage: StorageService,
+    page: ComicPageFull,
+    characters: list[Character],
+    *,
+    max_refs: int = ImageGenService.MAX_REFERENCE_IMAGES,
+) -> tuple[list[bytes], list[str]]:
+    """Fetch up to *max_refs* canonical character reference images for the scene/page."""
+    if not characters:
+        return [], []
+
+    tokens: set[str] = set()
+    dialogue_char_ids: set[UUID] = set()
+    for panel in page.panels:
+        for entry in panel.characters_present:
+            if entry and entry.strip():
+                tokens.add(entry.strip().lower())
+        for dlg in panel.dialogue:
+            if dlg.character_id is not None:
+                dialogue_char_ids.add(dlg.character_id)
+
+    matched = [
+        c
+        for c in characters
+        if c.id in dialogue_char_ids
+        or str(c.id).lower() in tokens
+        or c.name.strip().lower() in tokens
+    ]
+    target_chars = matched if matched else characters
+
+    ref_images: list[bytes] = []
+    ref_labels: list[str] = []
+    for char in target_chars:
+        if len(ref_images) >= max_refs:
+            break
+        refs_res = await session.exec(
+            select(CharacterReference)
+            .where(CharacterReference.character_id == char.id)
+            .order_by(
+                CharacterReference.is_canonical.desc(),  # type: ignore[attr-defined]
+                CharacterReference.created_at.desc(),  # type: ignore[attr-defined]
+            )
+            .limit(1)
+        )
+        ref = refs_res.first()
+        if ref is None:
+            continue
+        asset = await session.get(Asset, ref.asset_id)
+        if asset is None or not asset.storage_key:
+            continue
+        try:
+            img_bytes = await storage.download_bytes(asset.storage_key)
+        except Exception as exc:
+            logger.warning(
+                "Skipping character reference asset %s for character %s: %s",
+                asset.id,
+                char.id,
+                exc,
+            )
+            continue
+        if not img_bytes:
+            continue
+        idx = len(ref_images)
+        ref_images.append(img_bytes)
+        ref_labels.append(f"input_image_{idx} is {char.name}")
+
+    return ref_images, ref_labels
+
+
 async def generate_and_link_comic_page_image(
     session: AsyncSession,
     image_gen: ImageGenService,
@@ -496,10 +569,24 @@ async def generate_and_link_comic_page_image(
     chars_res = await session.exec(select(Character).where(Character.story_id == story.id))
     characters = list(chars_res.all())
 
+    ref_images, ref_labels = await _collect_scene_character_references(
+        session, storage, page_full, characters
+    )
+
     prompt = build_comic_page_prompt(
         story, page_full, characters, prompt_override=prompt_override
     )
-    generated = await image_gen.generate_image(prompt, steps=steps)
+    if ref_labels:
+        prompt = (
+            f"{prompt}\nCharacter visual references: {'; '.join(ref_labels)}. "
+            "Maintain consistent character appearance from these references."
+        )
+
+    generated = await image_gen.generate_image(
+        prompt,
+        steps=steps,
+        reference_images=ref_images or None,
+    )
     ext = "png" if "png" in generated.content_type else "jpg"
     uploaded = await storage.upload_generated_image(
         generated.data,

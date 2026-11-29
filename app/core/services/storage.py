@@ -111,6 +111,29 @@ class StorageService:
         key = f"{clean_prefix}/{uuid.uuid4()}.{clean_ext}" if clean_prefix else f"{uuid.uuid4()}.{clean_ext}"
         return await self.upload_bytes(data, key=key, content_type=content_type)
 
+    async def download_bytes(self, key: str) -> bytes:
+        """Download raw object bytes from Cloudflare R2 under *key*."""
+        cleaned_key = key.strip().lstrip("/")
+        if not cleaned_key:
+            raise ValueError("Object key must not be empty.")
+
+        account_id, access_key, secret_key, bucket = self._validate_config()
+        session = aioboto3.Session()
+
+        try:
+            async with session.client(
+                service_name="s3",
+                endpoint_url=self._endpoint_url(account_id),
+                aws_access_key_id=access_key,
+                aws_secret_access_key=secret_key,
+                region_name="auto",
+            ) as r2:
+                response = await r2.get_object(Bucket=bucket, Key=cleaned_key)
+                async with response["Body"] as stream:
+                    return await stream.read()
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise StorageError(f"Failed to download object '{cleaned_key}' from R2: {exc}") from exc
+
     async def delete_object(self, key: str) -> None:
         """Delete an object from Cloudflare R2."""
         cleaned_key = key.strip().lstrip("/")

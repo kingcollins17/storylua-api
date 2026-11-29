@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     # Cloudflare Workers AI
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
-    cloudflare_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-dev"
 
     # Cloudflare R2 Object Storage
     r2_access_key_id: str = ""

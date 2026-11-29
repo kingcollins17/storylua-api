@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from PIL import Image
 
 from pydantic import BaseModel
 
@@ -26,7 +28,7 @@ def _cf_settings(**overrides: object) -> Settings:
     defaults = {
         "cloudflare_account_id": "acc-123",
         "cloudflare_api_token": "tok-456",
-        "cloudflare_image_model": "@cf/black-forest-labs/flux-1-schnell",
+        "cloudflare_image_model": "@cf/black-forest-labs/flux-2-dev",
         "r2_access_key_id": "r2-key",
         "r2_secret_access_key": "r2-secret",
         "r2_bucket_name": "storylua-test",
@@ -46,10 +48,20 @@ def test_image_gen_validation_and_missing_creds() -> None:
         asyncio.run(svc.generate_image("   "))
     with pytest.raises(ValueError, match="steps must be between"):
         asyncio.run(svc.generate_image("a shadow boy", steps=9))
+    with pytest.raises(ValueError, match="At most 4 reference images"):
+        asyncio.run(svc.generate_image("a shadow boy", reference_images=[b"a"] * 5))
+    with pytest.raises(ValueError, match="must not be empty"):
+        asyncio.run(svc.generate_image("a shadow boy", reference_images=[b""]))
+
+
+def _make_test_image(width: int, height: int, fmt: str = "JPEG") -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color=(12, 34, 56)).save(buf, format=fmt)
+    return buf.getvalue()
 
 
 def test_image_gen_success_base64_and_bytes() -> None:
-    raw_bytes = b"\xff\xd8\xff\xe0fake-jpeg"
+    raw_bytes = _make_test_image(512, 512, "JPEG")
     b64 = base64.b64encode(raw_bytes).decode()
 
     json_resp = MagicMock()
@@ -63,28 +75,102 @@ def test_image_gen_success_base64_and_bytes() -> None:
     mock_client.post = AsyncMock(return_value=json_resp)
 
     svc = ImageGenService(_cf_settings())
+    ref_png = _make_test_image(512, 512, "PNG")
     with patch("app.core.services.image_gen.httpx.AsyncClient", return_value=mock_client):
-        result = asyncio.run(svc.generate_image("a cyberpunk lizard", steps=4))
+        result = asyncio.run(
+            svc.generate_image("a cyberpunk lizard", steps=4, reference_images=[ref_png])
+        )
 
     assert result.data == raw_bytes
     assert result.content_type == "image/jpeg"
-    assert result.model == "@cf/black-forest-labs/flux-1-schnell"
+    assert result.model == "@cf/black-forest-labs/flux-2-dev"
     mock_client.post.assert_awaited_once_with(
-        "https://api.cloudflare.com/client/v4/accounts/acc-123/ai/run/@cf/black-forest-labs/flux-1-schnell",
+        "https://api.cloudflare.com/client/v4/accounts/acc-123/ai/run/@cf/black-forest-labs/flux-2-dev",
         headers={"Authorization": "Bearer tok-456"},
-        json={"prompt": "a cyberpunk lizard", "steps": 4},
+        files={
+            "prompt": (None, "a cyberpunk lizard"),
+            "width": (None, "512"),
+            "height": (None, "512"),
+            "steps": (None, "4"),
+            "input_image_0": ("ref_0.png", ref_png, "image/png"),
+        },
     )
 
-    # Also verify raw bytes response (e.g. SDXL-Lightning)
+    # Swagger UI placeholder "string" falls back to configured default; bare "flux-2-dev" gets prefixed
+    mock_client.post = AsyncMock(return_value=json_resp)
+    with patch("app.core.services.image_gen.httpx.AsyncClient", return_value=mock_client):
+        res_placeholder = asyncio.run(svc.generate_image("a cyberpunk lizard", model="string"))
+    assert res_placeholder.model == "@cf/black-forest-labs/flux-2-dev"
+
+    mock_client.post = AsyncMock(return_value=json_resp)
+    with patch("app.core.services.image_gen.httpx.AsyncClient", return_value=mock_client):
+        res_short = asyncio.run(svc.generate_image("a cyberpunk lizard", model="flux-2-dev"))
+    assert res_short.model == "@cf/black-forest-labs/flux-2-dev"
+
+    # Also verify Klein model omits steps while enforcing 512x512
+    mock_client.post = AsyncMock(return_value=json_resp)
+    with patch("app.core.services.image_gen.httpx.AsyncClient", return_value=mock_client):
+        asyncio.run(
+            svc.generate_image("a cyberpunk lizard", model="@cf/black-forest-labs/flux-2-klein-4b")
+        )
+    mock_client.post.assert_awaited_once_with(
+        "https://api.cloudflare.com/client/v4/accounts/acc-123/ai/run/@cf/black-forest-labs/flux-2-klein-4b",
+        headers={"Authorization": "Bearer tok-456"},
+        files={
+            "prompt": (None, "a cyberpunk lizard"),
+            "width": (None, "512"),
+            "height": (None, "512"),
+        },
+    )
+
+    # Also verify raw bytes response (e.g. SDXL-Lightning) enforces 512x512
+    png_bytes = _make_test_image(512, 512, "PNG")
     png_resp = MagicMock()
     png_resp.status_code = 200
     png_resp.headers = {"content-type": "image/png"}
-    png_resp.content = b"\x89PNG\r\n\x1a\n"
+    png_resp.content = png_bytes
     mock_client.post = AsyncMock(return_value=png_resp)
     with patch("app.core.services.image_gen.httpx.AsyncClient", return_value=mock_client):
         png_res = asyncio.run(svc.generate_image("a shadow", model="@cf/bytedance/stable-diffusion-xl-lightning"))
-    assert png_res.data == b"\x89PNG\r\n\x1a\n"
+    assert png_res.data == png_bytes
     assert png_res.content_type == "image/png"
+    mock_client.post.assert_awaited_once_with(
+        "https://api.cloudflare.com/client/v4/accounts/acc-123/ai/run/@cf/bytedance/stable-diffusion-xl-lightning",
+        headers={"Authorization": "Bearer tok-456"},
+        json={"prompt": "a shadow", "num_steps": 4, "width": 512, "height": 512},
+    )
+
+
+def test_image_gen_resizes_non_512_outputs() -> None:
+    # Square 1024x1024 -> scaled down to 512x512
+    sq_bytes = _make_test_image(1024, 1024, "JPEG")
+    out_sq, out_sq_mime = ImageGenService._ensure_output_dimensions(sq_bytes, "image/jpeg")
+    assert out_sq_mime == "image/jpeg"
+    with Image.open(io.BytesIO(out_sq)) as im:
+        assert im.size == (512, 512)
+
+    # Non-square 800x600 -> fitted to 512x512
+    rect_bytes = _make_test_image(800, 600, "PNG")
+    out_rect, out_rect_mime = ImageGenService._ensure_output_dimensions(rect_bytes, "image/png")
+    assert out_rect_mime == "image/png"
+    with Image.open(io.BytesIO(out_rect)) as im:
+        assert im.size == (512, 512)
+
+    # Non-512 reference image passed to FLUX.2 multipart builder -> normalized to 512x512
+    big_ref = _make_test_image(1024, 768, "PNG")
+    files = ImageGenService._build_flux2_multipart(
+        "test",
+        steps=4,
+        model_name="@cf/black-forest-labs/flux-2-dev",
+        width=512,
+        height=512,
+        reference_images=[big_ref],
+    )
+    _, norm_bytes, norm_mime = files["input_image_0"]
+    assert norm_mime == "image/png"
+    assert isinstance(norm_bytes, bytes)
+    with Image.open(io.BytesIO(norm_bytes)) as im:
+        assert im.size == (512, 512)
 
 
 def test_storage_service_upload_and_presign() -> None:
