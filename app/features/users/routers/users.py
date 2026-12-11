@@ -8,7 +8,8 @@ from app.core.exceptions import raise_http_exception
 from app.core.models.user import User
 from app.core.schemas import BaseResponse
 from app.core.security import hash_password
-from app.features.users.schemas import UserPublic, UserUpdate
+from app.core.services.credits import get_user_credit_balance
+from app.features.users.schemas import CreditBalanceRead, UserPublic, UserUpdate
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -20,12 +21,39 @@ router = APIRouter(prefix="/users", tags=["users"])
 )
 async def read_current_user(
     current_user: CurrentUserDep,
+    session: SessionDep,
 ) -> BaseResponse[UserPublic]:
-    """Return the authenticated user's profile."""
+    """Return the authenticated user's profile including current credit balance."""
     try:
+        balance = await get_user_credit_balance(session, current_user.id)
+        profile = UserPublic.model_validate(current_user).model_copy(
+            update={"credit_balance": balance}
+        )
         return BaseResponse(
             detail="User profile retrieved",
-            data=UserPublic.model_validate(current_user),
+            data=profile,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise_http_exception(exc)
+
+
+@router.get(
+    "/me/credits",
+    response_model=BaseResponse[CreditBalanceRead],
+    summary="Get current user credit balance",
+)
+async def read_current_user_credits(
+    current_user: CurrentUserDep,
+    session: SessionDep,
+) -> BaseResponse[CreditBalanceRead]:
+    """Return the authenticated user's current credit balance."""
+    try:
+        balance = await get_user_credit_balance(session, current_user.id)
+        return BaseResponse(
+            detail="Credit balance retrieved",
+            data=CreditBalanceRead(credit_balance=balance),
         )
     except HTTPException:
         raise
@@ -63,9 +91,13 @@ async def update_current_user(
         session.add(current_user)
         await session.commit()
         await session.refresh(current_user)
+        balance = await get_user_credit_balance(session, current_user.id)
+        profile = UserPublic.model_validate(current_user).model_copy(
+            update={"credit_balance": balance}
+        )
         return BaseResponse(
             detail="User profile updated",
-            data=UserPublic.model_validate(current_user),
+            data=profile,
         )
     except HTTPException:
         raise

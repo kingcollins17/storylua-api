@@ -34,6 +34,13 @@ class UserPublic(UserBase):
 
     id: UUID
     created_at: datetime
+    credit_balance: int = 0
 
     model_config = {"from_attributes": True}
+
+
+class CreditBalanceRead(BaseModel):
+    """Current credit balance for the authenticated user."""
+
+    credit_balance: int
 

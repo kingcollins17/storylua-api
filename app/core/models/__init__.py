@@ -7,6 +7,7 @@ from app.core.models.character import (
     CharacterReference,
     CharacterRelationship,
 )
+from app.core.models.credit import CreditLedger
 from app.core.models.discovery import (
     ConversationMessage,
     StoryConcept,
@@ -38,6 +39,7 @@ __all__ = [
     "ComicPage",
     "ComicPanel",
     "ConversationMessage",
+    "CreditLedger",
     "GenerationUsage",
     "PageAsset",
     "PanelDialogue",

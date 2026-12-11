@@ -36,6 +36,7 @@ class Storyboard(BaseModel, table=True):
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default="{}"),
     )
+    compressed_summary: str | None = None
 
 
 class StoryboardPanel(BaseModel, table=True):
@@ -72,6 +73,7 @@ class StoryboardPanel(BaseModel, table=True):
         sa_column=Column(JSONB, nullable=False, server_default="[]"),
     )
     continuity_notes: str | None = None
+    compressed_summary: str | None = None
 
 
 class ComicPage(BaseModel, table=True):
@@ -95,6 +97,7 @@ class ComicPage(BaseModel, table=True):
     )
     status: str = Field(default="draft")
     revision_number: int = Field(default=1)
+    compressed_summary: str | None = None
 
 
 class ComicPanel(BaseModel, table=True):
@@ -133,6 +136,7 @@ class ComicPanel(BaseModel, table=True):
     continuity_notes: str | None = None
     status: PanelStatus = Field(default=PanelStatus.PLANNED, index=True)
     approval_status: ApprovalStatus = Field(default=ApprovalStatus.PENDING)
+    compressed_summary: str | None = None
 
 
 class PanelDialogue(BaseModel, table=True):

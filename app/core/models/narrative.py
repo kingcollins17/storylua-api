@@ -40,6 +40,7 @@ class StoryArc(BaseModel, table=True):
 
     status: ApprovalStatus = Field(default=ApprovalStatus.PENDING)
     sort_order: int = Field(default=0)
+    compressed_summary: str | None = None
 
 
 class Chapter(BaseModel, table=True):
@@ -64,6 +65,7 @@ class Chapter(BaseModel, table=True):
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default="{}"),
     )
+    compressed_summary: str | None = None
 
 
 class Scene(BaseModel, table=True):
@@ -92,4 +94,5 @@ class Scene(BaseModel, table=True):
     )
     emotional_tone: str | None = None
     continuity_notes: str | None = None
+    compressed_summary: str | None = None
 

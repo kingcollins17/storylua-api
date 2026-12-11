@@ -205,22 +205,32 @@ def test_openapi_security_schemes_and_base_response_wrapping() -> None:
 
 
 def test_guest_first_register_update_and_login_flows() -> None:
+    from app.core.models.credit import CreditLedger
+
     users_by_id: dict[UUID, User] = {}
+    credit_entries: list[CreditLedger] = []
 
     class FakeResult:
-        def __init__(self, items: list[User]) -> None:
+        def __init__(self, items: list[User], scalar: int | None = None) -> None:
             self._items = items
+            self._scalar = scalar
 
         def first(self) -> User | None:
             return self._items[0] if self._items else None
 
+        def one(self) -> int:
+            return self._scalar if self._scalar is not None else 0
+
     class FakeSession:
-        def add(self, obj: User) -> None:
+        def add(self, obj: User | CreditLedger) -> None:
             if getattr(obj, "created_at", None) is None:
                 obj.created_at = utc_now()
             if getattr(obj, "updated_at", None) is None:
                 obj.updated_at = utc_now()
-            users_by_id[obj.id] = obj
+            if isinstance(obj, CreditLedger):
+                credit_entries.append(obj)
+            else:
+                users_by_id[obj.id] = obj
 
         async def commit(self) -> None:
             return None
@@ -232,6 +242,16 @@ def test_guest_first_register_update_and_login_flows() -> None:
             return users_by_id.get(key)
 
         async def exec(self, stmt: object) -> FakeResult:
+            col_desc = getattr(stmt, "column_descriptions", [{}])[0]
+            if col_desc.get("entity") is CreditLedger:
+                # Aggregate SUM(credit_ledger.amount) query
+                uid_val = None
+                for criterion in getattr(stmt, "_where_criteria", ()):
+                    right = getattr(criterion, "right", None)
+                    if right is not None and hasattr(right, "value"):
+                        uid_val = right.value
+                balance = sum(e.amount for e in credit_entries if e.user_id == uid_val)
+                return FakeResult([], scalar=balance)
             # Extract email filter value from SQLAlchemy binary expression
             email_val = None
             for criterion in getattr(stmt, "_where_criteria", ()):
@@ -258,11 +278,18 @@ def test_guest_first_register_update_and_login_flows() -> None:
             assert user_data["email"] is None
             assert "is_active" not in user_data
 
-            # 2. Authenticate via Bearer token on /users/me
+            # 2. Authenticate via Bearer token on /users/me and /users/me/credits
+            credit_entries.append(CreditLedger(user_id=UUID(user_id), amount=50, transaction_type="grant"))
+            credit_entries.append(CreditLedger(user_id=UUID(user_id), amount=-12, transaction_type="spend"))
             headers = {"Authorization": f"Bearer {token}"}
             me_res = client.get("/api/v1/users/me", headers=headers)
             assert me_res.status_code == 200
             assert me_res.json()["data"]["id"] == user_id
+            assert me_res.json()["data"]["credit_balance"] == 38
+
+            credits_res = client.get("/api/v1/users/me/credits", headers=headers)
+            assert credits_res.status_code == 200
+            assert credits_res.json()["data"] == {"credit_balance": 38}
 
             # 3. Login with just user_id (empty password) returns unwrapped TokenResponse
             id_login_res = client.post(
@@ -410,16 +437,20 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
             self.calls += 1
             if self.calls == 1:
                 self.seen_system_prompts.append(str(getattr(messages[0], "content", "")))
+                assert "Compressed Story State:" in self.seen_system_prompts[0]
                 assert "A detective in a floating city" in self.seen_system_prompts[0]
-                assert "relationships" in self.seen_system_prompts[0]
-                assert "decisions" in self.seen_system_prompts[0]
+                assert "compressed_summary" in self.seen_system_prompts[0]
                 return AIMessage(
                     content="",
                     tool_calls=[
                         {
                             "id": "call_1",
                             "name": "update_story_details",
-                            "args": {"title": "Skyline Noir", "genre": ["noir", "sci-fi"]},
+                            "args": {
+                                "title": "Skyline Noir",
+                                "genre": ["noir", "sci-fi"],
+                                "compressed_summary": "Skyline Noir | noir,sci-fi | sky-detective mystery",
+                            },
                         },
                         {
                             "id": "call_2",
@@ -523,6 +554,9 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
                 headers={"Authorization": f"Bearer {guest_token}"},
             )
             assert missing_job_res.status_code == 404
+            assert story.compressed_summary == "Skyline Noir | noir,sci-fi | sky-detective mystery"
+            assert store[Character][0].compressed_summary is not None
+            assert store[ComicPanel][0].compressed_summary is not None
             assert data["story"]["title"] == "Skyline Noir"
             assert data["story"]["genre"] == ["noir", "sci-fi"]
             assert len(data["story"]["characters"]) == 1

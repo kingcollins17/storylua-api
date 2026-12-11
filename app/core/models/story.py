@@ -61,6 +61,7 @@ class Story(BaseModel, table=True):
     )
 
     cover_asset_id: uuid.UUID | None = Field(default=None, foreign_key="assets.id")
+    compressed_summary: str | None = None
     deleted_at: datetime | None = None
 
 

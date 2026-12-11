@@ -15,6 +15,7 @@ from app.core.models.discovery import ConversationMessage, StoryConversation
 from app.core.models.enums import ConversationRole, CreationMode, JobStatus, JobType, MessageType
 from app.core.models.story import Story
 from app.core.services.llm import LLMService
+from app.features.stories.compression import build_compressed_story_context
 from app.features.stories.schemas import QueuedJobRead, StoryChatResponse, StoryFull
 from app.features.stories.service import load_story_full
 from app.features.stories.tools import build_story_tools
@@ -26,8 +27,8 @@ _SUGGESTED_ACTIONS_RE = re.compile(
 )
 
 
-def _build_system_prompt(mode: CreationMode, story_snapshot: StoryFull) -> str:
-    """Build mode-specific instructions and current story context."""
+def _build_system_prompt(mode: CreationMode, compressed_context: str) -> str:
+    """Build mode-specific instructions and compressed story context."""
     if mode == CreationMode.GUIDED:
         mode_instructions = (
             "You are StoryLua AI in GUIDED mode. Collaboratively guide the user step-by-step "
@@ -43,16 +44,18 @@ def _build_system_prompt(mode: CreationMode, story_snapshot: StoryFull) -> str:
             "hand-holding, then concisely summarize what you updated."
         )
 
-    snapshot_json = story_snapshot.model_dump_json()
     return (
         f"{mode_instructions}\n\n"
         "Always persist any story changes using the provided tools before replying.\n"
+        "Whenever you create or update any story part via a tool, include an ultra-compressed "
+        "1-line summary (<= 200 chars, key facts/names/visuals only) in the tool's `compressed_summary` argument "
+        "so the compressed story state stays in sync.\n"
         "At the very end of your final response, include a JSON array of 2 to 4 concise, "
         "actionable next-step suggestions for the user wrapped in <suggested_actions>...</suggested_actions> "
         "tags, based on the current conversation and story state "
         '(for example: <suggested_actions>["Create the main antagonist", '
         '"Flesh out the setting", "Outline Chapter 1"]</suggested_actions>).\n\n'
-        f"Current Story State (JSON):\n{snapshot_json}"
+        f"Compressed Story State:\n{compressed_context}"
     )
 
 
@@ -173,9 +176,9 @@ async def run_story_ai_chat(
     prior_messages = list(msgs_res.all())
     next_seq = (prior_messages[-1].sequence_number + 1) if prior_messages else 1
 
-    # Load current full story snapshot for system context
-    snapshot = await load_story_full(session, story)
-    system_prompt = _build_system_prompt(active_mode, snapshot)
+    # Load ultra-compressed story context instead of the full story tree
+    compressed_context = await build_compressed_story_context(session, story)
+    system_prompt = _build_system_prompt(active_mode, compressed_context)
 
     lc_messages: list[BaseMessage] = [SystemMessage(content=system_prompt)]
     for msg in prior_messages:

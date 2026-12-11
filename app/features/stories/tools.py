@@ -19,6 +19,20 @@ from app.core.models.narrative import Chapter, Scene, StoryArc
 from app.core.models.production import ComicPage, ComicPanel, PanelDialogue
 from app.core.models.story import Story
 from app.core.models.world import World, WorldLocation, WorldLore
+from app.features.stories.compression import (
+    compress_arc,
+    compress_chapter,
+    compress_character,
+    compress_concept,
+    compress_location,
+    compress_lore,
+    compress_page,
+    compress_panel,
+    compress_scene,
+    compress_story,
+    compress_world,
+    normalize_compressed_summary,
+)
 from app.features.stories.service import run_character_reference_job, run_comic_page_image_job
 
 _background_tasks: set[asyncio.Task[None]] = set()
@@ -62,6 +76,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         world = res.first()
         if world is None:
             world = World(story_id=story.id)
+            world.compressed_summary = compress_world(world)
             session.add(world)
             await session.flush()
         return world
@@ -78,8 +93,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         target_audience: str | None = None,
         current_stage: str | None = None,
         status: str | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Update core metadata of the story (title, logline, synopsis, genre, tone, themes, art_style, target_audience, current_stage, status)."""
+        """Update core metadata of the story and save an ultra-compressed 1-line summary (compressed_summary)."""
         updates: dict[str, Any] = {
             "title": title,
             "logline": logline,
@@ -103,9 +119,15 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 story.status = StoryStatus(status.strip().lower())
             except ValueError:
                 pass
+        story.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_story(story)
         session.add(story)
         await session.flush()
-        return json.dumps({"updated": "story", "story_id": str(story.id), "title": story.title})
+        return json.dumps({
+            "updated": "story",
+            "story_id": str(story.id),
+            "title": story.title,
+            "compressed_summary": story.compressed_summary,
+        })
 
     @tool
     async def upsert_story_concept(
@@ -116,8 +138,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         tone: list[str] | None = None,
         themes: list[str] | None = None,
         target_audience: str | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create or update the current story concept."""
+        """Create or update the current story concept and save an ultra-compressed 1-line summary."""
         res = await session.exec(
             select(StoryConcept)
             .where(StoryConcept.story_id == story.id, StoryConcept.is_current.is_(True))  # type: ignore[union-attr]
@@ -150,9 +173,14 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 concept.themes = themes
             if target_audience is not None:
                 concept.target_audience = target_audience
+        concept.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_concept(concept)
         session.add(concept)
         await session.flush()
-        return json.dumps({"updated": "concept", "concept_id": str(concept.id)})
+        return json.dumps({
+            "updated": "concept",
+            "concept_id": str(concept.id),
+            "compressed_summary": concept.compressed_summary,
+        })
 
     @tool
     async def upsert_character(
@@ -164,8 +192,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         personality: dict[str, Any] | None = None,
         appearance: dict[str, Any] | None = None,
         character_id: str | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create a new character or update an existing character by character_id or name.
+        """Create or update a character by character_id or name, saving an ultra-compressed 1-line summary.
 
         role must be one of: 'protagonist', 'antagonist', 'supporting', 'background'.
         """
@@ -209,9 +238,15 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 char.personality = personality
             if appearance is not None:
                 char.appearance = appearance
+        char.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_character(char)
         session.add(char)
         await session.flush()
-        return json.dumps({"updated": "character", "character_id": str(char.id), "name": char.name})
+        return json.dumps({
+            "updated": "character",
+            "character_id": str(char.id),
+            "name": char.name,
+            "compressed_summary": char.compressed_summary,
+        })
 
     @tool
     async def delete_character(name: str | None = None, character_id: str | None = None) -> str:
@@ -241,8 +276,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         history: dict[str, Any] | None = None,
         culture: dict[str, Any] | None = None,
         technology: dict[str, Any] | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create or update the story's worldbuilding setting."""
+        """Create or update the story's worldbuilding setting and save an ultra-compressed 1-line summary."""
         world = await _get_or_create_world()
         if name is not None:
             world.name = name
@@ -258,9 +294,15 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
             world.culture = culture
         if technology is not None:
             world.technology = technology
+        world.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_world(world)
         session.add(world)
         await session.flush()
-        return json.dumps({"updated": "world", "world_id": str(world.id), "name": world.name})
+        return json.dumps({
+            "updated": "world",
+            "world_id": str(world.id),
+            "name": world.name,
+            "compressed_summary": world.compressed_summary,
+        })
 
     @tool
     async def upsert_world_location(
@@ -268,8 +310,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         description: str | None = None,
         location_type: str | None = None,
         continuity_notes: str | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create or update a named location in the story's world."""
+        """Create or update a named location in the story's world and save an ultra-compressed 1-line summary."""
         world = await _get_or_create_world()
         res = await session.exec(
             select(WorldLocation).where(
@@ -293,17 +336,24 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 loc.location_type = location_type
             if continuity_notes is not None:
                 loc.continuity_notes = continuity_notes
+        loc.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_location(loc)
         session.add(loc)
         await session.flush()
-        return json.dumps({"updated": "location", "location_id": str(loc.id), "name": loc.name})
+        return json.dumps({
+            "updated": "location",
+            "location_id": str(loc.id),
+            "name": loc.name,
+            "compressed_summary": loc.compressed_summary,
+        })
 
     @tool
     async def upsert_world_lore(
         category: str,
         title: str,
         content: dict[str, Any],
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create or update a lore entry in the story's world."""
+        """Create or update a lore entry in the story's world and save an ultra-compressed 1-line summary."""
         world = await _get_or_create_world()
         res = await session.exec(
             select(WorldLore).where(
@@ -322,9 +372,15 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         else:
             lore.category = category
             lore.content = content
+        lore.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_lore(lore)
         session.add(lore)
         await session.flush()
-        return json.dumps({"updated": "lore", "lore_id": str(lore.id), "title": lore.title})
+        return json.dumps({
+            "updated": "lore",
+            "lore_id": str(lore.id),
+            "title": lore.title,
+            "compressed_summary": lore.compressed_summary,
+        })
 
     @tool
     async def upsert_story_arc(
@@ -334,8 +390,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         beginning: dict[str, Any] | None = None,
         middle: dict[str, Any] | None = None,
         ending: dict[str, Any] | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create or update a narrative arc in the story outline."""
+        """Create or update a narrative arc in the story outline and save an ultra-compressed 1-line summary."""
         res = await session.exec(
             select(StoryArc).where(StoryArc.story_id == story.id, StoryArc.title == title)
         )
@@ -360,9 +417,15 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 arc.middle = middle
             if ending is not None:
                 arc.ending = ending
+        arc.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_arc(arc)
         session.add(arc)
         await session.flush()
-        return json.dumps({"updated": "arc", "arc_id": str(arc.id), "title": arc.title})
+        return json.dumps({
+            "updated": "arc",
+            "arc_id": str(arc.id),
+            "title": arc.title,
+            "compressed_summary": arc.compressed_summary,
+        })
 
     @tool
     async def upsert_chapter(
@@ -371,8 +434,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         synopsis: str | None = None,
         opening_hook: str | None = None,
         closing_hook: str | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create or update a chapter by chapter_number."""
+        """Create or update a chapter by chapter_number and save an ultra-compressed 1-line summary."""
         res = await session.exec(
             select(Chapter).where(
                 Chapter.story_id == story.id,
@@ -397,9 +461,15 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 ch.opening_hook = opening_hook
             if closing_hook is not None:
                 ch.closing_hook = closing_hook
+        ch.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_chapter(ch)
         session.add(ch)
         await session.flush()
-        return json.dumps({"updated": "chapter", "chapter_id": str(ch.id), "chapter_number": ch.chapter_number})
+        return json.dumps({
+            "updated": "chapter",
+            "chapter_id": str(ch.id),
+            "chapter_number": ch.chapter_number,
+            "compressed_summary": ch.compressed_summary,
+        })
 
     @tool
     async def upsert_scene(
@@ -410,8 +480,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         emotional_tone: str | None = None,
         continuity_notes: str | None = None,
         content: dict[str, Any] | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create or update a scene within a chapter (identified by chapter_number and scene_number)."""
+        """Create or update a scene within a chapter and save an ultra-compressed 1-line summary."""
         ch_res = await session.exec(
             select(Chapter).where(
                 Chapter.story_id == story.id,
@@ -425,6 +496,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 chapter_number=chapter_number,
                 title=f"Chapter {chapter_number}",
             )
+            ch.compressed_summary = compress_chapter(ch)
             session.add(ch)
             await session.flush()
 
@@ -455,9 +527,15 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 sc.continuity_notes = continuity_notes
             if content is not None:
                 sc.content = content
+        sc.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_scene(sc)
         session.add(sc)
         await session.flush()
-        return json.dumps({"updated": "scene", "scene_id": str(sc.id), "scene_number": sc.scene_number})
+        return json.dumps({
+            "updated": "scene",
+            "scene_id": str(sc.id),
+            "scene_number": sc.scene_number,
+            "compressed_summary": sc.compressed_summary,
+        })
 
     @tool
     async def upsert_page_panel(
@@ -472,8 +550,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         expressions: dict[str, Any] | None = None,
         continuity_notes: str | None = None,
         page_layout: dict[str, Any] | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Create or update a panel description on the ComicPage mapped 1-to-1 to a scene."""
+        """Create or update a panel description on the ComicPage mapped 1-to-1 to a scene, saving compressed_summary."""
         ch_res = await session.exec(
             select(Chapter).where(
                 Chapter.story_id == story.id,
@@ -487,6 +566,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 chapter_number=chapter_number,
                 title=f"Chapter {chapter_number}",
             )
+            ch.compressed_summary = compress_chapter(ch)
             session.add(ch)
             await session.flush()
 
@@ -503,6 +583,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 scene_number=scene_number,
                 title=f"Scene {scene_number}",
             )
+            sc.compressed_summary = compress_scene(sc)
             session.add(sc)
             await session.flush()
 
@@ -515,10 +596,12 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 page_number=scene_number,
                 page_layout=page_layout or {},
             )
+            page.compressed_summary = compress_page(page)
             session.add(page)
             await session.flush()
         elif page_layout is not None:
             page.page_layout = page_layout
+            page.compressed_summary = compress_page(page)
             session.add(page)
             await session.flush()
 
@@ -555,6 +638,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 panel.expressions = expressions
             if continuity_notes is not None:
                 panel.continuity_notes = continuity_notes
+        panel.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_panel(panel)
         session.add(panel)
         await session.flush()
         return json.dumps(
@@ -563,6 +647,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 "page_id": str(page.id),
                 "panel_id": str(panel.id),
                 "panel_number": panel.panel_number,
+                "compressed_summary": panel.compressed_summary,
             }
         )
 
@@ -625,12 +710,14 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         scene_number: int,
         panels: list[dict[str, Any]],
         page_layout: dict[str, Any] | None = None,
+        compressed_summary: str | None = None,
     ) -> str:
-        """Batch create or update a ComicPage (mapped 1-to-1 to a scene) with all its panels and optional dialogue.
+        """Batch create or update a ComicPage with its panels and optional dialogue, saving compressed_summary.
 
         Each item in panels should be a dict with:
         - panel_number (int, required)
         - description (str, required)
+        - compressed_summary (str, optional)
         - camera_angle (str, optional)
         - camera_distance (str, optional)
         - characters_present (list[str], optional)
@@ -652,6 +739,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 chapter_number=chapter_number,
                 title=f"Chapter {chapter_number}",
             )
+            ch.compressed_summary = compress_chapter(ch)
             session.add(ch)
             await session.flush()
 
@@ -668,6 +756,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 scene_number=scene_number,
                 title=f"Scene {scene_number}",
             )
+            sc.compressed_summary = compress_scene(sc)
             session.add(sc)
             await session.flush()
 
@@ -724,6 +813,10 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                     panel.expressions = p_data["expressions"] or {}
                 if "continuity_notes" in p_data:
                     panel.continuity_notes = p_data["continuity_notes"]
+            panel.compressed_summary = (
+                normalize_compressed_summary(p_data.get("compressed_summary"))
+                or compress_panel(panel)
+            )
             session.add(panel)
             await session.flush()
             saved_panels += 1
@@ -747,12 +840,20 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                     session.add(dlg)
                 await session.flush()
 
+        page.compressed_summary = (
+            normalize_compressed_summary(compressed_summary)
+            or compress_page(page, saved_panels)
+        )
+        session.add(page)
+        await session.flush()
+
         return json.dumps(
             {
                 "updated": "comic_page",
                 "page_id": str(page.id),
                 "page_number": page.page_number,
                 "panels_saved": saved_panels,
+                "compressed_summary": page.compressed_summary,
             }
         )
 

@@ -36,6 +36,7 @@ class World(BaseModel, table=True):
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default="{}"),
     )
+    compressed_summary: str | None = None
 
 
 class WorldLocation(BaseModel, table=True):
@@ -55,6 +56,7 @@ class WorldLocation(BaseModel, table=True):
     reference_asset_id: uuid.UUID | None = Field(
         default=None, foreign_key="assets.id"
     )
+    compressed_summary: str | None = None
 
 
 class WorldLore(BaseModel, table=True):
@@ -69,4 +71,5 @@ class WorldLore(BaseModel, table=True):
         sa_column=Column(JSONB, nullable=False),
     )
     is_canonical: bool = Field(default=True)
+    compressed_summary: str | None = None
 

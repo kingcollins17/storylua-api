@@ -92,6 +92,7 @@ class StoryConcept(BaseModel, table=True):
     )
     approval_status: ApprovalStatus = Field(default=ApprovalStatus.PENDING)
     approved_at: datetime | None = None
+    compressed_summary: str | None = None
 
 
 class StoryDecision(BaseModel, table=True):

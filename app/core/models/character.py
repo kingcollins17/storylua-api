@@ -47,6 +47,7 @@ class Character(BaseModel, table=True):
     )
 
     sort_order: int = Field(default=0)
+    compressed_summary: str | None = None
 
 
 class CharacterReference(BaseModel, table=True):
@@ -83,4 +84,5 @@ class CharacterRelationship(BaseModel, table=True):
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False, server_default="{}"),
     )
+    compressed_summary: str | None = None
 

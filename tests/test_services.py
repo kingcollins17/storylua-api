@@ -173,6 +173,64 @@ def test_image_gen_resizes_non_512_outputs() -> None:
         assert im.size == (512, 512)
 
 
+def test_credit_ledger_balance_and_spend() -> None:
+    from uuid import uuid4
+
+    from app.core.models.credit import CreditLedger
+    from app.core.services.credits import (
+        InsufficientCreditsError,
+        get_user_credit_balance,
+        record_credit_entry,
+        spend_credits,
+    )
+
+    uid = uuid4()
+    rows: list[CreditLedger] = []
+
+    class FakeSession:
+        def add(self, obj: CreditLedger) -> None:
+            rows.append(obj)
+
+        async def flush(self) -> None:
+            return None
+
+        async def exec(self, stmt: object) -> SimpleNamespace:
+            total = sum(r.amount for r in rows if r.user_id == uid)
+            return SimpleNamespace(one=lambda: total)
+
+    session = FakeSession()
+    assert asyncio.run(get_user_credit_balance(session, uid)) == 0  # type: ignore[arg-type]
+
+    asyncio.run(
+        record_credit_entry(
+            session,  # type: ignore[arg-type]
+            user_id=uid,
+            amount=100,
+            transaction_type="grant",
+            reason="signup_bonus",
+        )
+    )
+    assert asyncio.run(get_user_credit_balance(session, uid)) == 100  # type: ignore[arg-type]
+
+    spent = asyncio.run(
+        spend_credits(
+            session,  # type: ignore[arg-type]
+            user_id=uid,
+            amount=35,
+            reason="comic_page_render",
+        )
+    )
+    assert spent.amount == -35
+    assert spent.transaction_type == "spend"
+    assert asyncio.run(get_user_credit_balance(session, uid)) == 65  # type: ignore[arg-type]
+
+    with pytest.raises(InsufficientCreditsError):
+        asyncio.run(spend_credits(session, user_id=uid, amount=70))  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="non-zero"):
+        asyncio.run(record_credit_entry(session, user_id=uid, amount=0))  # type: ignore[arg-type]
+
+
 def test_storage_service_upload_and_presign() -> None:
     svc_no_creds = StorageService(_cf_settings(r2_access_key_id="", r2_bucket_name=""))
     with pytest.raises(StorageError, match="not configured"):
