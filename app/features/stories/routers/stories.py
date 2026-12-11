@@ -41,6 +41,8 @@ from app.features.stories.schemas import (
     StoryUpdate,
 )
 from app.features.stories.service import (
+    delete_character_cascade,
+    delete_scene_cascade,
     generate_and_link_character_reference,
     generate_and_link_comic_page_image,
     load_story_full,
@@ -367,6 +369,65 @@ async def get_story_ai_job(
             detail="AI job retrieved",
             data=AIJobRead.model_validate(job),
         )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise_http_exception(exc)
+
+
+@router.delete(
+    "/{story_id}/scenes/{scene_id}",
+    response_model=BaseResponse[None],
+    summary="Delete a scene and all its comic page, panels, storyboards, and assets",
+)
+async def delete_scene_endpoint(
+    story_id: UUID,
+    scene_id: UUID,
+    actor: ActorDep,
+    session: SessionDep,
+    storage: StorageDep,
+) -> BaseResponse[None]:
+    """Delete a scene and cascade-delete its comic page, panels, dialogue, storyboards, and assets."""
+    try:
+        story = await get_owned_story(session, story_id, actor.owner_id)  # type: ignore[arg-type]
+        scene = await get_owned_scene(session, scene_id, actor.owner_id)  # type: ignore[arg-type]
+        chapter = await session.get(Chapter, scene.chapter_id)
+        if chapter is None or chapter.story_id != story.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Scene not found in this story",
+            )
+        await delete_scene_cascade(session, storage, scene)
+        return BaseResponse(detail="Scene deleted", data=None)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise_http_exception(exc)
+
+
+@router.delete(
+    "/{story_id}/characters/{character_id}",
+    response_model=BaseResponse[None],
+    summary="Delete a character and all its references and assets",
+)
+async def delete_character_endpoint(
+    story_id: UUID,
+    character_id: UUID,
+    actor: ActorDep,
+    session: SessionDep,
+    storage: StorageDep,
+) -> BaseResponse[None]:
+    """Delete a character and cascade-delete its references, relationships, and assets."""
+    try:
+        story = await get_owned_story(session, story_id, actor.owner_id)  # type: ignore[arg-type]
+        char = await get_owned_character(session, character_id, actor.owner_id)  # type: ignore[arg-type]
+        if char.story_id != story.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Character not found in this story",
+            )
+        await delete_character_cascade(session, storage, char)
+        return BaseResponse(detail="Character deleted", data=None)
     except HTTPException:
         raise
     except Exception as exc:

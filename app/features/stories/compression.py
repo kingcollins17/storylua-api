@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -12,7 +14,7 @@ from app.core.models.production import ComicPage, ComicPanel
 from app.core.models.story import Story
 from app.core.models.world import World, WorldLocation, WorldLore
 
-MAX_SUMMARY_LEN = 240
+MAX_SUMMARY_LEN = 350
 
 
 def normalize_compressed_summary(text: str | None, max_len: int = MAX_SUMMARY_LEN) -> str | None:
@@ -27,11 +29,17 @@ def normalize_compressed_summary(text: str | None, max_len: int = MAX_SUMMARY_LE
     return compact[: max_len - 1].rstrip() + "…"
 
 
-def _resolve_summary(explicit: str | None, fallback: str) -> str:
-    cleaned = normalize_compressed_summary(explicit)
-    if cleaned is not None:
-        return cleaned
-    return normalize_compressed_summary(fallback) or ""
+def format_compressed_summary(obj_id: Any, explicit: str | None, fallback: str) -> str:
+    """Ensure the compressed summary is normalized and always includes the object's ID."""
+    body = normalize_compressed_summary(explicit) or normalize_compressed_summary(fallback) or ""
+    id_str = str(obj_id)
+    if id_str and id_str not in body:
+        body = f"id:{id_str} | {body}" if body else f"id:{id_str}"
+    return normalize_compressed_summary(body) or f"id:{id_str}"
+
+
+def _resolve_summary(obj_id: Any, explicit: str | None, fallback: str) -> str:
+    return format_compressed_summary(obj_id, explicit, fallback)
 
 
 def compress_story(story: Story) -> str:
@@ -43,7 +51,7 @@ def compress_story(story: Story) -> str:
     summary = story.logline or story.synopsis or story.initial_idea
     if summary:
         parts.append(summary)
-    return _resolve_summary(None, " | ".join(parts))
+    return _resolve_summary(story.id, None, " | ".join(parts))
 
 
 def compress_concept(concept: StoryConcept) -> str:
@@ -52,7 +60,7 @@ def compress_concept(concept: StoryConcept) -> str:
         parts.append(",".join(concept.genre[:3]))
     if concept.tone:
         parts.append(",".join(concept.tone[:2]))
-    return _resolve_summary(None, " | ".join(parts))
+    return _resolve_summary(concept.id, None, " | ".join(parts))
 
 
 def compress_character(char: Character) -> str:
@@ -62,7 +70,7 @@ def compress_character(char: Character) -> str:
         parts.append(char.short_description)
     elif char.appearance:
         parts.append(",".join(f"{k}:{v}" for k, v in list(char.appearance.items())[:3]))
-    return _resolve_summary(None, ": ".join(parts))
+    return _resolve_summary(char.id, None, ": ".join(parts))
 
 
 def compress_world(world: World) -> str:
@@ -71,7 +79,7 @@ def compress_world(world: World) -> str:
         parts.append(f"({world.world_type})")
     if world.description:
         parts.append(world.description)
-    return _resolve_summary(None, " ".join(parts))
+    return _resolve_summary(world.id, None, " ".join(parts))
 
 
 def compress_location(loc: WorldLocation) -> str:
@@ -80,25 +88,25 @@ def compress_location(loc: WorldLocation) -> str:
         parts.append(f"({loc.location_type})")
     if loc.description:
         parts.append(loc.description)
-    return _resolve_summary(None, " ".join(parts))
+    return _resolve_summary(loc.id, None, " ".join(parts))
 
 
 def compress_lore(lore: WorldLore) -> str:
-    return _resolve_summary(None, f"[{lore.category}] {lore.title}")
+    return _resolve_summary(lore.id, None, f"[{lore.category}] {lore.title}")
 
 
 def compress_arc(arc: StoryArc) -> str:
     parts = [f"{arc.title}({arc.arc_type})"]
     if arc.description:
         parts.append(arc.description)
-    return _resolve_summary(None, ": ".join(parts))
+    return _resolve_summary(arc.id, None, ": ".join(parts))
 
 
 def compress_chapter(chapter: Chapter) -> str:
     parts = [f"Ch{chapter.chapter_number}:{chapter.title}"]
     if chapter.synopsis:
         parts.append(chapter.synopsis)
-    return _resolve_summary(None, " - ".join(parts))
+    return _resolve_summary(chapter.id, None, " - ".join(parts))
 
 
 def compress_scene(scene: Scene) -> str:
@@ -107,14 +115,14 @@ def compress_scene(scene: Scene) -> str:
         parts.append(scene.synopsis)
     elif scene.emotional_tone:
         parts.append(f"tone:{scene.emotional_tone}")
-    return _resolve_summary(None, " - ".join(parts))
+    return _resolve_summary(scene.id, None, " - ".join(parts))
 
 
 def compress_page(page: ComicPage, panel_count: int | None = None) -> str:
     bits = [f"Pg{page.page_number}", page.status]
     if panel_count is not None:
         bits.append(f"{panel_count}p")
-    return _resolve_summary(None, " ".join(bits))
+    return _resolve_summary(page.id, None, " ".join(bits))
 
 
 def compress_panel(panel: ComicPanel) -> str:
@@ -125,7 +133,7 @@ def compress_panel(panel: ComicPanel) -> str:
         parts.append(",".join(panel.characters_present[:3]))
     if panel.description:
         parts.append(panel.description)
-    return _resolve_summary(None, ": ".join(parts))
+    return _resolve_summary(panel.id, None, ": ".join(parts))
 
 
 async def build_compressed_story_context(session: AsyncSession, story: Story) -> str:

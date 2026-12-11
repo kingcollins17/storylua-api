@@ -31,9 +31,13 @@ from app.features.stories.compression import (
     compress_scene,
     compress_story,
     compress_world,
-    normalize_compressed_summary,
+    format_compressed_summary,
 )
-from app.features.stories.service import run_character_reference_job, run_comic_page_image_job
+from app.features.stories.service import (
+    delete_character_cascade,
+    run_character_reference_job,
+    run_comic_page_image_job,
+)
 
 _background_tasks: set[asyncio.Task[None]] = set()
 
@@ -119,7 +123,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 story.status = StoryStatus(status.strip().lower())
             except ValueError:
                 pass
-        story.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_story(story)
+        story.compressed_summary = format_compressed_summary(
+            story.id, compressed_summary, compress_story(story)
+        )
         session.add(story)
         await session.flush()
         return json.dumps({
@@ -173,7 +179,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 concept.themes = themes
             if target_audience is not None:
                 concept.target_audience = target_audience
-        concept.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_concept(concept)
+        concept.compressed_summary = format_compressed_summary(
+            concept.id, compressed_summary, compress_concept(concept)
+        )
         session.add(concept)
         await session.flush()
         return json.dumps({
@@ -181,6 +189,65 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
             "concept_id": str(concept.id),
             "compressed_summary": concept.compressed_summary,
         })
+
+    async def _find_character(
+        character_id: str | None = None,
+        name: str | None = None,
+    ) -> Character | None:
+        if character_id:
+            try:
+                parsed_id = UUID(character_id.strip())
+            except ValueError:
+                parsed_id = None
+            if parsed_id is not None:
+                char = await session.get(Character, parsed_id)
+                if char is not None and char.story_id == story.id:
+                    return char
+        if name:
+            cleaned_name = name.strip()
+            res = await session.exec(
+                select(Character).where(
+                    Character.story_id == story.id,
+                    Character.name == cleaned_name,
+                )
+            )
+            char = res.first()
+            if char is not None:
+                return char
+            all_res = await session.exec(select(Character).where(Character.story_id == story.id))
+            for candidate in all_res.all():
+                if candidate.name.strip().lower() == cleaned_name.lower():
+                    return candidate
+        return None
+
+    @tool
+    async def get_character(
+        character_id: str | None = None,
+        name: str | None = None,
+    ) -> str:
+        """Fetch full details of an existing character by character_id or name."""
+        char = await _find_character(character_id=character_id, name=name)
+        if char is None:
+            return json.dumps({"found": False, "reason": "Character not found"})
+        role_val = getattr(char.role, "value", char.role)
+        status_val = getattr(char.status, "value", char.status)
+        return json.dumps(
+            {
+                "found": True,
+                "character_id": str(char.id),
+                "name": char.name,
+                "role": role_val,
+                "status": status_val,
+                "age": char.age,
+                "short_description": char.short_description,
+                "backstory": char.backstory,
+                "personality": char.personality,
+                "appearance": char.appearance,
+                "continuity_rules": char.continuity_rules,
+                "voice": char.voice,
+                "compressed_summary": char.compressed_summary,
+            }
+        )
 
     @tool
     async def upsert_character(
@@ -199,19 +266,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         role must be one of: 'protagonist', 'antagonist', 'supporting', 'background'.
         """
         resolved_role = _coerce_character_role(role)
-        char: Character | None = None
-        if character_id:
-            char = await session.get(Character, UUID(character_id))
-            if char is not None and char.story_id != story.id:
-                char = None
-        if char is None:
-            res = await session.exec(
-                select(Character).where(
-                    Character.story_id == story.id,
-                    Character.name == name,
-                )
-            )
-            char = res.first()
+        char = await _find_character(character_id=character_id, name=name)
 
         if char is None:
             char = Character(
@@ -238,7 +293,60 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 char.personality = personality
             if appearance is not None:
                 char.appearance = appearance
-        char.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_character(char)
+        char.compressed_summary = format_compressed_summary(
+            char.id, compressed_summary, compress_character(char)
+        )
+        session.add(char)
+        await session.flush()
+        return json.dumps({
+            "updated": "character",
+            "character_id": str(char.id),
+            "name": char.name,
+            "compressed_summary": char.compressed_summary,
+        })
+
+    @tool
+    async def update_character(
+        character_id: str | None = None,
+        name: str | None = None,
+        new_name: str | None = None,
+        role: str | None = None,
+        age: int | None = None,
+        short_description: str | None = None,
+        backstory: str | None = None,
+        personality: dict[str, Any] | None = None,
+        appearance: dict[str, Any] | None = None,
+        continuity_rules: dict[str, Any] | None = None,
+        voice: dict[str, Any] | None = None,
+        compressed_summary: str | None = None,
+    ) -> str:
+        """Update fields of an existing character identified by character_id or name."""
+        char = await _find_character(character_id=character_id, name=name)
+        if char is None:
+            return json.dumps({"updated": False, "reason": "Character not found"})
+
+        if new_name is not None and new_name.strip():
+            char.name = new_name.strip()
+        if role is not None and role.strip():
+            char.role = _coerce_character_role(role)
+        if age is not None:
+            char.age = age
+        if short_description is not None:
+            char.short_description = short_description
+        if backstory is not None:
+            char.backstory = backstory
+        if personality is not None:
+            char.personality = personality
+        if appearance is not None:
+            char.appearance = appearance
+        if continuity_rules is not None:
+            char.continuity_rules = continuity_rules
+        if voice is not None:
+            char.voice = voice
+
+        char.compressed_summary = format_compressed_summary(
+            char.id, compressed_summary, compress_character(char)
+        )
         session.add(char)
         await session.flush()
         return json.dumps({
@@ -251,21 +359,13 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
     @tool
     async def delete_character(name: str | None = None, character_id: str | None = None) -> str:
         """Delete a character from the story by character_id or name."""
-        char: Character | None = None
-        if character_id:
-            char = await session.get(Character, UUID(character_id))
-            if char is not None and char.story_id != story.id:
-                char = None
-        elif name:
-            res = await session.exec(
-                select(Character).where(Character.story_id == story.id, Character.name == name)
-            )
-            char = res.first()
+        char = await _find_character(character_id=character_id, name=name)
         if char is None:
             return json.dumps({"deleted": False, "reason": "Character not found"})
-        await session.delete(char)
-        await session.flush()
-        return json.dumps({"deleted": True, "name": char.name})
+        deleted_id = str(char.id)
+        deleted_name = char.name
+        await delete_character_cascade(session, None, char, commit=False)
+        return json.dumps({"deleted": True, "character_id": deleted_id, "name": deleted_name})
 
     @tool
     async def update_world(
@@ -294,7 +394,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
             world.culture = culture
         if technology is not None:
             world.technology = technology
-        world.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_world(world)
+        world.compressed_summary = format_compressed_summary(
+            world.id, compressed_summary, compress_world(world)
+        )
         session.add(world)
         await session.flush()
         return json.dumps({
@@ -336,7 +438,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 loc.location_type = location_type
             if continuity_notes is not None:
                 loc.continuity_notes = continuity_notes
-        loc.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_location(loc)
+        loc.compressed_summary = format_compressed_summary(
+            loc.id, compressed_summary, compress_location(loc)
+        )
         session.add(loc)
         await session.flush()
         return json.dumps({
@@ -372,7 +476,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         else:
             lore.category = category
             lore.content = content
-        lore.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_lore(lore)
+        lore.compressed_summary = format_compressed_summary(
+            lore.id, compressed_summary, compress_lore(lore)
+        )
         session.add(lore)
         await session.flush()
         return json.dumps({
@@ -417,7 +523,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 arc.middle = middle
             if ending is not None:
                 arc.ending = ending
-        arc.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_arc(arc)
+        arc.compressed_summary = format_compressed_summary(
+            arc.id, compressed_summary, compress_arc(arc)
+        )
         session.add(arc)
         await session.flush()
         return json.dumps({
@@ -461,7 +569,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 ch.opening_hook = opening_hook
             if closing_hook is not None:
                 ch.closing_hook = closing_hook
-        ch.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_chapter(ch)
+        ch.compressed_summary = format_compressed_summary(
+            ch.id, compressed_summary, compress_chapter(ch)
+        )
         session.add(ch)
         await session.flush()
         return json.dumps({
@@ -527,7 +637,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 sc.continuity_notes = continuity_notes
             if content is not None:
                 sc.content = content
-        sc.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_scene(sc)
+        sc.compressed_summary = format_compressed_summary(
+            sc.id, compressed_summary, compress_scene(sc)
+        )
         session.add(sc)
         await session.flush()
         return json.dumps({
@@ -638,7 +750,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                 panel.expressions = expressions
             if continuity_notes is not None:
                 panel.continuity_notes = continuity_notes
-        panel.compressed_summary = normalize_compressed_summary(compressed_summary) or compress_panel(panel)
+        panel.compressed_summary = format_compressed_summary(
+            panel.id, compressed_summary, compress_panel(panel)
+        )
         session.add(panel)
         await session.flush()
         return json.dumps(
@@ -813,9 +927,8 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                     panel.expressions = p_data["expressions"] or {}
                 if "continuity_notes" in p_data:
                     panel.continuity_notes = p_data["continuity_notes"]
-            panel.compressed_summary = (
-                normalize_compressed_summary(p_data.get("compressed_summary"))
-                or compress_panel(panel)
+            panel.compressed_summary = format_compressed_summary(
+                panel.id, p_data.get("compressed_summary"), compress_panel(panel)
             )
             session.add(panel)
             await session.flush()
@@ -840,9 +953,8 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
                     session.add(dlg)
                 await session.flush()
 
-        page.compressed_summary = (
-            normalize_compressed_summary(compressed_summary)
-            or compress_page(page, saved_panels)
+        page.compressed_summary = format_compressed_summary(
+            page.id, compressed_summary, compress_page(page, saved_panels)
         )
         session.add(page)
         await session.flush()
@@ -972,7 +1084,9 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
     return [
         update_story_details,
         upsert_story_concept,
+        get_character,
         upsert_character,
+        update_character,
         delete_character,
         update_world,
         upsert_world_location,

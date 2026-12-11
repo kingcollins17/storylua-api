@@ -399,6 +399,11 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
         async def refresh(self, obj: object) -> None:
             return None
 
+        async def delete(self, obj: object) -> None:
+            bucket = store.get(type(obj), [])
+            if obj in bucket:
+                bucket.remove(obj)
+
         async def get(self, model: type[object], key: UUID) -> object | None:
             for item in store.get(model, []):
                 if getattr(item, "id", None) == key:
@@ -554,9 +559,13 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
                 headers={"Authorization": f"Bearer {guest_token}"},
             )
             assert missing_job_res.status_code == 404
-            assert story.compressed_summary == "Skyline Noir | noir,sci-fi | sky-detective mystery"
+            assert story.compressed_summary == (
+                f"id:{story.id} | Skyline Noir | noir,sci-fi | sky-detective mystery"
+            )
             assert store[Character][0].compressed_summary is not None
+            assert str(store[Character][0].id) in store[Character][0].compressed_summary
             assert store[ComicPanel][0].compressed_summary is not None
+            assert str(store[ComicPanel][0].id) in store[ComicPanel][0].compressed_summary
             assert data["story"]["title"] == "Skyline Noir"
             assert data["story"]["genre"] == ["noir", "sci-fi"]
             assert len(data["story"]["characters"]) == 1
@@ -614,12 +623,17 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
                     assert "Inspector Vance" in prompt
                     return FakeGeneratedImage()
 
+            deleted_keys: list[str] = []
+
             class FakeStorageService:
                 async def upload_generated_image(self, data: bytes, **kwargs: object) -> FakeUploaded:
                     return FakeUploaded()
 
                 async def download_bytes(self, key: str) -> bytes:
                     return b"fake-ref-png-bytes"
+
+                async def delete_object(self, key: str) -> None:
+                    deleted_keys.append(key)
 
             app.dependency_overrides[get_image_gen_service] = lambda: FakeImageGenService()
             app.dependency_overrides[get_storage_service] = lambda: FakeStorageService()
@@ -675,6 +689,32 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
             assert rendered_page["status"] == "rendered"
             assert "Panel 1:" in rendered_page["generation_prompt"]
             assert len(store[PageAsset]) == 1
+
+            # Delete scene -> cascades to ComicPage, ComicPanel, PageAsset, and Asset
+            del_scene_res = client.delete(
+                f"/api/v1/stories/{story.id}/scenes/{scene_id}",
+                headers={"Authorization": f"Bearer {guest_token}"},
+            )
+            assert del_scene_res.status_code == 200
+            assert del_scene_res.json()["detail"] == "Scene deleted"
+            assert store[Scene] == []
+            assert store[ComicPage] == []
+            assert store[ComicPanel] == []
+            assert store[PageAsset] == []
+            assert len(store[Asset]) == 1  # only character reference asset remains
+            assert len(deleted_keys) == 1
+
+            # Delete character -> cascades to CharacterReference and Asset
+            del_char_res = client.delete(
+                f"/api/v1/stories/{story.id}/characters/{char_id}",
+                headers={"Authorization": f"Bearer {guest_token}"},
+            )
+            assert del_char_res.status_code == 200
+            assert del_char_res.json()["detail"] == "Character deleted"
+            assert store[Character] == []
+            assert store[CharacterReference] == []
+            assert store[Asset] == []
+            assert len(deleted_keys) == 2
     finally:
         app.dependency_overrides.pop(get_session, None)
         app.dependency_overrides.pop(get_llm_service, None)

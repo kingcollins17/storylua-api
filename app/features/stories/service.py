@@ -7,7 +7,7 @@ import math
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -23,7 +23,13 @@ from app.core.models.discovery import (
 )
 from app.core.models.enums import AssetType, JobStatus
 from app.core.models.narrative import Chapter, Scene, StoryArc
-from app.core.models.production import ComicPage, ComicPanel, PanelDialogue
+from app.core.models.production import (
+    ComicPage,
+    ComicPanel,
+    PanelDialogue,
+    Storyboard,
+    StoryboardPanel,
+)
 from app.core.models.story import Story
 from app.core.models.world import World, WorldLocation, WorldLore
 from app.core.schemas import PaginatedData
@@ -684,4 +690,121 @@ async def run_comic_page_image_job(
             job.error_message = str(exc)
             session.add(job)
             await session.commit()
+
+
+async def _delete_assets(
+    session: AsyncSession,
+    storage: StorageService | None,
+    asset_ids: set[UUID],
+) -> None:
+    """Delete Asset rows and best-effort delete their backing R2 objects."""
+    for asset_id in asset_ids:
+        asset = await session.get(Asset, asset_id)
+        if asset is None:
+            continue
+        if storage is not None and asset.storage_key:
+            try:
+                await storage.delete_object(asset.storage_key)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to delete R2 object '%s' for asset %s: %s",
+                    asset.storage_key,
+                    asset.id,
+                    exc,
+                )
+        await session.delete(asset)
+
+
+async def delete_scene_cascade(
+    session: AsyncSession,
+    storage: StorageService | None,
+    scene: Scene,
+    *,
+    commit: bool = True,
+) -> None:
+    """Delete a Scene and all associated ComicPage, ComicPanel, PanelDialogue, Storyboard, and Asset rows."""
+    asset_ids: set[UUID] = set()
+
+    pages_res = await session.exec(select(ComicPage).where(ComicPage.scene_id == scene.id))
+    for page in pages_res.all():
+        if page.rendered_asset_id is not None:
+            asset_ids.add(page.rendered_asset_id)
+
+        pa_res = await session.exec(select(PageAsset).where(PageAsset.page_id == page.id))
+        for pa in pa_res.all():
+            asset_ids.add(pa.asset_id)
+            await session.delete(pa)
+
+        panels_res = await session.exec(select(ComicPanel).where(ComicPanel.page_id == page.id))
+        for panel in panels_res.all():
+            dlg_res = await session.exec(
+                select(PanelDialogue).where(PanelDialogue.panel_id == panel.id)
+            )
+            for dlg in dlg_res.all():
+                await session.delete(dlg)
+            await session.delete(panel)
+
+        page.rendered_asset_id = None
+        await session.delete(page)
+
+    sb_res = await session.exec(select(Storyboard).where(Storyboard.scene_id == scene.id))
+    for sb in sb_res.all():
+        sbp_res = await session.exec(
+            select(StoryboardPanel).where(StoryboardPanel.storyboard_id == sb.id)
+        )
+        for sbp in sbp_res.all():
+            await session.delete(sbp)
+        await session.delete(sb)
+
+    await session.flush()
+    await _delete_assets(session, storage, asset_ids)
+    await session.delete(scene)
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
+
+
+async def delete_character_cascade(
+    session: AsyncSession,
+    storage: StorageService | None,
+    char: Character,
+    *,
+    commit: bool = True,
+) -> None:
+    """Delete a Character along with its CharacterReference, Asset, and relationship rows."""
+    asset_ids: set[UUID] = set()
+
+    refs_res = await session.exec(
+        select(CharacterReference).where(CharacterReference.character_id == char.id)
+    )
+    for ref in refs_res.all():
+        asset_ids.add(ref.asset_id)
+        await session.delete(ref)
+
+    rels_res = await session.exec(
+        select(CharacterRelationship).where(
+            or_(
+                CharacterRelationship.character_a_id == char.id,  # type: ignore[arg-type]
+                CharacterRelationship.character_b_id == char.id,  # type: ignore[arg-type]
+            )
+        )
+    )
+    for rel in rels_res.all():
+        await session.delete(rel)
+
+    dlg_res = await session.exec(
+        select(PanelDialogue).where(PanelDialogue.character_id == char.id)
+    )
+    for dlg in dlg_res.all():
+        dlg.character_id = None
+        session.add(dlg)
+
+    await session.flush()
+    await _delete_assets(session, storage, asset_ids)
+    await session.delete(char)
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
 

@@ -21,6 +21,7 @@ from app.features.stories.service import load_story_full
 from app.features.stories.tools import build_story_tools
 
 MAX_TOOL_ITERATIONS = 8
+MAX_MESSAGES = 25
 _SUGGESTED_ACTIONS_RE = re.compile(
     r"<suggested_actions>\s*(.*?)\s*</suggested_actions>",
     re.DOTALL | re.IGNORECASE,
@@ -167,13 +168,14 @@ async def run_story_ai_chat(
         session.add(conv)
         await session.flush()
 
-    # Load prior messages
+    # Load up to MAX_MESSAGES most recent prior messages (chronological order)
     msgs_res = await session.exec(
         select(ConversationMessage)
         .where(ConversationMessage.conversation_id == conv.id)
-        .order_by(ConversationMessage.sequence_number)
+        .order_by(ConversationMessage.sequence_number.desc())  # type: ignore[attr-defined]
+        .limit(MAX_MESSAGES)
     )
-    prior_messages = list(msgs_res.all())
+    prior_messages = sorted(msgs_res.all(), key=lambda m: m.sequence_number)[-MAX_MESSAGES:]
     next_seq = (prior_messages[-1].sequence_number + 1) if prior_messages else 1
 
     # Load ultra-compressed story context instead of the full story tree

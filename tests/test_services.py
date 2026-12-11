@@ -231,6 +231,175 @@ def test_credit_ledger_balance_and_spend() -> None:
         asyncio.run(record_credit_entry(session, user_id=uid, amount=0))  # type: ignore[arg-type]
 
 
+def test_story_character_tools_get_update_delete() -> None:
+    import json
+    from uuid import uuid4
+
+    from app.core.models.character import Character
+    from app.core.models.story import Story
+    from app.features.stories.tools import build_story_tools
+
+    story = Story(owner_id=uuid4(), title="Test", initial_idea="Idea")
+    chars: list[Character] = []
+
+    class FakeExecResult:
+        def __init__(self, items: list[Character]) -> None:
+            self._items = items
+
+        def first(self) -> Character | None:
+            return self._items[0] if self._items else None
+
+        def all(self) -> list[Character]:
+            return list(self._items)
+
+    class FakeSession:
+        def add(self, obj: object) -> None:
+            if isinstance(obj, Character) and obj not in chars:
+                chars.append(obj)
+
+        async def flush(self) -> None:
+            return None
+
+        async def delete(self, obj: object) -> None:
+            if isinstance(obj, Character) and obj in chars:
+                chars.remove(obj)
+
+        async def get(self, model: type[object], key: object) -> object | None:
+            if model is Character:
+                return next((c for c in chars if c.id == key), None)
+            return None
+
+        async def exec(self, stmt: object) -> FakeExecResult:
+            entity = stmt.column_descriptions[0]["entity"]  # type: ignore[attr-defined]
+            if entity is not Character:
+                return FakeExecResult([])
+            items = [c for c in chars if c.story_id == story.id]
+            for criterion in getattr(stmt, "_where_criteria", ()):
+                left = getattr(criterion, "left", None)
+                right = getattr(criterion, "right", None)
+                if getattr(left, "key", None) == "name" and hasattr(right, "value"):
+                    items = [c for c in items if c.name == right.value]
+            return FakeExecResult(items)
+
+    tools = {t.name: t for t in build_story_tools(FakeSession(), story)}  # type: ignore[arg-type]
+
+    # Create via upsert_character
+    created = json.loads(
+        asyncio.run(tools["upsert_character"].ainvoke({"name": "Aria", "role": "protagonist"}))
+    )
+    char_id = created["character_id"]
+    assert f"id:{char_id}" in created["compressed_summary"]
+
+    # Fetch via get_character
+    fetched = json.loads(asyncio.run(tools["get_character"].ainvoke({"character_id": char_id})))
+    assert fetched["found"] is True
+    assert fetched["name"] == "Aria"
+
+    # Update via update_character
+    updated = json.loads(
+        asyncio.run(
+            tools["update_character"].ainvoke(
+                {
+                    "character_id": char_id,
+                    "new_name": "Aria Vance",
+                    "short_description": "Sky pilot",
+                }
+            )
+        )
+    )
+    assert updated["name"] == "Aria Vance"
+    assert f"id:{char_id}" in updated["compressed_summary"]
+
+    # Delete via delete_character
+    deleted = json.loads(asyncio.run(tools["delete_character"].ainvoke({"character_id": char_id})))
+    assert deleted == {"deleted": True, "character_id": char_id, "name": "Aria Vance"}
+    assert chars == []
+
+
+def test_agent_history_capped_to_max_messages() -> None:
+    from uuid import uuid4
+
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+    from app.core.models.discovery import ConversationMessage, StoryConversation
+    from app.core.models.enums import ConversationRole
+    from app.core.models.story import Story
+    from app.features.stories.agent import MAX_MESSAGES, run_story_ai_chat
+
+    story = Story(owner_id=uuid4(), title="Cap Test", initial_idea="Test")
+    conv = StoryConversation(story_id=story.id, conversation_type="story_ai")
+    history_rows = [
+        ConversationMessage(
+            conversation_id=conv.id,
+            role=ConversationRole.USER if i % 2 == 1 else ConversationRole.ASSISTANT,
+            content=f"msg-{i}",
+            sequence_number=i,
+        )
+        for i in range(1, 36)
+    ]
+    seen_batches: list[list[object]] = []
+
+    class FakeExecResult:
+        def __init__(self, items: list[object]) -> None:
+            self._items = items
+
+        def first(self) -> object | None:
+            return self._items[0] if self._items else None
+
+        def all(self) -> list[object]:
+            return list(self._items)
+
+    class FakeSession:
+        def add(self, obj: object) -> None:
+            if isinstance(obj, ConversationMessage):
+                history_rows.append(obj)
+
+        async def flush(self) -> None:
+            return None
+
+        async def commit(self) -> None:
+            return None
+
+        async def refresh(self, obj: object) -> None:
+            return None
+
+        async def exec(self, stmt: object) -> FakeExecResult:
+            entity = stmt.column_descriptions[0]["entity"]  # type: ignore[attr-defined]
+            if entity is StoryConversation:
+                return FakeExecResult([conv])
+            if entity is ConversationMessage:
+                return FakeExecResult(history_rows)
+            return FakeExecResult([])
+
+    class FakeBoundLLM:
+        async def ainvoke(self, messages: list[object]) -> AIMessage:
+            seen_batches.append(list(messages))
+            return AIMessage(content="Done")
+
+    class FakeLLMService:
+        def bind_tools(self, tools: object, **kwargs: object) -> FakeBoundLLM:
+            return FakeBoundLLM()
+
+    res = asyncio.run(
+        run_story_ai_chat(
+            session=FakeSession(),  # type: ignore[arg-type]
+            llm_service=FakeLLMService(),  # type: ignore[arg-type]
+            story=story,
+            user_message="latest-user-msg",
+        )
+    )
+    assert res.reply == "Done"
+    sent = seen_batches[0]
+    assert isinstance(sent[0], SystemMessage)
+    assert isinstance(sent[-1], HumanMessage)
+    assert sent[-1].content == "latest-user-msg"
+    history_sent = sent[1:-1]
+    assert len(history_sent) == MAX_MESSAGES == 25
+    assert [m.content for m in history_sent] == [f"msg-{i}" for i in range(11, 36)]
+    assert history_rows[-2].sequence_number == 36
+    assert history_rows[-1].sequence_number == 37
+
+
 def test_storage_service_upload_and_presign() -> None:
     svc_no_creds = StorageService(_cf_settings(r2_access_key_id="", r2_bucket_name=""))
     with pytest.raises(StorageError, match="not configured"):
