@@ -18,6 +18,7 @@ from app.core.deps import (
     get_owned_story,
 )
 from app.core.exceptions import raise_http_exception
+from app.core.models.asset import AIJob
 from app.core.models.base import utc_now
 from app.core.models.enums import StoryStatus
 from app.core.models.narrative import Chapter
@@ -26,6 +27,7 @@ from app.core.models.story import Story
 from app.core.schemas import BaseResponse, PaginatedData
 from app.features.stories.agent import run_story_ai_chat
 from app.features.stories.schemas import (
+    AIJobRead,
     CharacterReferenceGenerateRequest,
     CharacterReferenceRead,
     ComicPageFull,
@@ -334,6 +336,36 @@ async def render_comic_page_endpoint(
         return BaseResponse(
             detail="Comic page rendered",
             data=rendered,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise_http_exception(exc)
+
+
+@router.get(
+    "/{story_id}/jobs/{job_id}",
+    response_model=BaseResponse[AIJobRead],
+    summary="Get status and output of a background AI job",
+)
+async def get_story_ai_job(
+    story_id: UUID,
+    job_id: UUID,
+    actor: ActorDep,
+    session: SessionDep,
+) -> BaseResponse[AIJobRead]:
+    """Return the current status, output payload, or error of an AIJob belonging to the story."""
+    try:
+        story = await get_owned_story(session, story_id, actor.owner_id)  # type: ignore[arg-type]
+        job = await session.get(AIJob, job_id)
+        if job is None or job.story_id != story.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="AI job not found",
+            )
+        return BaseResponse(
+            detail="AI job retrieved",
+            data=AIJobRead.model_validate(job),
         )
     except HTTPException:
         raise

@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI
@@ -445,9 +446,23 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
                                 "camera_angle": "low-angle",
                             },
                         },
+                        {
+                            "id": "call_5",
+                            "name": "generate_character_reference",
+                            "args": {
+                                "character_name": "Inspector Vance",
+                                "view_type": "portrait",
+                            },
+                        },
                     ],
                 )
-            return AIMessage(content="I've titled your story Skyline Noir and added Inspector Vance in Aethelgard.")
+            return AIMessage(
+                content=(
+                    "I've titled your story Skyline Noir and added Inspector Vance in Aethelgard.\n"
+                    '<suggested_actions>["Generate a reference portrait for Inspector Vance", '
+                    '"Add a rival detective", "Render Chapter 1 Scene 1"]</suggested_actions>'
+                )
+            )
 
     class FakeLLMService:
         def bind_tools(self, tools: object, **kwargs: object) -> FakeBoundLLM:
@@ -459,7 +474,10 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[get_llm_service] = lambda: FakeLLMService()
     try:
-        with TestClient(app) as client:
+        with (
+            patch("app.features.stories.tools.run_character_reference_job", new=AsyncMock()),
+            TestClient(app) as client,
+        ):
             res = client.post(
                 f"/api/v1/stories/{story.id}/chat",
                 headers={"Authorization": f"Bearer {guest_token}"},
@@ -471,12 +489,40 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
             data = body["data"]
             assert data["mode"] == "advanced"
             assert "Skyline Noir" in data["reply"]
+            assert "<suggested_actions>" not in data["reply"]
+            assert data["suggested_actions"] == [
+                "Generate a reference portrait for Inspector Vance",
+                "Add a rival detective",
+                "Render Chapter 1 Scene 1",
+            ]
             assert data["tool_calls_made"] == [
                 "update_story_details",
                 "upsert_character",
                 "update_world",
                 "upsert_page_panel",
+                "generate_character_reference",
             ]
+            assert len(data["jobs"]) == 1
+            queued_job = data["jobs"][0]
+            assert queued_job["job_type"] == "character_image"
+            assert queued_job["status"] == "queued"
+
+            # Poll AIJob status endpoint
+            job_res = client.get(
+                f"/api/v1/stories/{story.id}/jobs/{queued_job['job_id']}",
+                headers={"Authorization": f"Bearer {guest_token}"},
+            )
+            assert job_res.status_code == 200
+            job_data = job_res.json()["data"]
+            assert job_data["id"] == queued_job["job_id"]
+            assert job_data["job_type"] == "character_image"
+            assert job_data["status"] == "queued"
+
+            missing_job_res = client.get(
+                f"/api/v1/stories/{story.id}/jobs/{uuid4()}",
+                headers={"Authorization": f"Bearer {guest_token}"},
+            )
+            assert missing_job_res.status_code == 404
             assert data["story"]["title"] == "Skyline Noir"
             assert data["story"]["genre"] == ["noir", "sci-fi"]
             assert len(data["story"]["characters"]) == 1

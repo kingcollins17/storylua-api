@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
+from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.models.discovery import ConversationMessage, StoryConversation
-from app.core.models.enums import ConversationRole, CreationMode, MessageType
+from app.core.models.enums import ConversationRole, CreationMode, JobStatus, JobType, MessageType
 from app.core.models.story import Story
 from app.core.services.llm import LLMService
-from app.features.stories.schemas import StoryChatResponse, StoryFull
+from app.features.stories.schemas import QueuedJobRead, StoryChatResponse, StoryFull
 from app.features.stories.service import load_story_full
 from app.features.stories.tools import build_story_tools
 
 MAX_TOOL_ITERATIONS = 8
+_SUGGESTED_ACTIONS_RE = re.compile(
+    r"<suggested_actions>\s*(.*?)\s*</suggested_actions>",
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 def _build_system_prompt(mode: CreationMode, story_snapshot: StoryFull) -> str:
@@ -39,9 +46,73 @@ def _build_system_prompt(mode: CreationMode, story_snapshot: StoryFull) -> str:
     snapshot_json = story_snapshot.model_dump_json()
     return (
         f"{mode_instructions}\n\n"
-        "Always persist any story changes using the provided tools before replying.\n\n"
+        "Always persist any story changes using the provided tools before replying.\n"
+        "At the very end of your final response, include a JSON array of 2 to 4 concise, "
+        "actionable next-step suggestions for the user wrapped in <suggested_actions>...</suggested_actions> "
+        "tags, based on the current conversation and story state "
+        '(for example: <suggested_actions>["Create the main antagonist", '
+        '"Flesh out the setting", "Outline Chapter 1"]</suggested_actions>).\n\n'
         f"Current Story State (JSON):\n{snapshot_json}"
     )
+
+
+def _extract_suggested_actions(text: str) -> tuple[str, list[str]]:
+    """Extract and strip <suggested_actions> JSON array from the assistant reply."""
+    match = _SUGGESTED_ACTIONS_RE.search(text)
+    if match is None:
+        return text, []
+
+    cleaned_reply = _SUGGESTED_ACTIONS_RE.sub("", text).strip()
+    raw_block = match.group(1).strip()
+    try:
+        parsed = json.loads(raw_block)
+    except ValueError:
+        return cleaned_reply, []
+
+    if not isinstance(parsed, list):
+        return cleaned_reply, []
+
+    actions = [str(item).strip() for item in parsed if isinstance(item, str) and item.strip()]
+    return cleaned_reply, actions[:5]
+
+
+def _fallback_suggested_actions(story: StoryFull, mode: CreationMode) -> list[str]:
+    """Build context-aware next-action suggestions from the current story state."""
+    suggestions: list[str] = []
+    if story.concept is None:
+        suggestions.append("Define the story concept, tone, and art style")
+    if not story.characters:
+        suggestions.append("Create the main protagonist and supporting characters")
+    else:
+        char_without_ref = next((c for c in story.characters if not c.references), None)
+        if char_without_ref is not None:
+            suggestions.append(f"Generate a visual reference image for {char_without_ref.name}")
+    if story.world is None:
+        suggestions.append("Build the story world and key locations")
+    if not story.chapters:
+        suggestions.append("Outline Chapter 1 and its opening scenes")
+    else:
+        unrendered_scene = next(
+            (
+                (ch.chapter_number, sc.scene_number)
+                for ch in story.chapters
+                for sc in ch.scenes
+                if sc.page is not None and sc.page.panels and not sc.page.rendered_asset_id
+            ),
+            None,
+        )
+        if unrendered_scene is not None:
+            ch_num, sc_num = unrendered_scene
+            suggestions.append(f"Render the comic page for Chapter {ch_num}, Scene {sc_num}")
+        else:
+            suggestions.append("Draft the next scene and its comic panels")
+
+    if mode == CreationMode.GUIDED and len(suggestions) < 3:
+        suggestions.append("Refine character relationships and story conflicts")
+    elif len(suggestions) < 3:
+        suggestions.append("Expand the next chapter with detailed panel descriptions")
+
+    return suggestions[:4]
 
 
 def _extract_reply_text(message: BaseMessage) -> str:
@@ -119,6 +190,7 @@ async def run_story_ai_chat(
     llm_with_tools = llm_service.bind_tools(tools)
 
     tool_calls_made: list[str] = []
+    queued_jobs: list[QueuedJobRead] = []
     ai_reply_msg: BaseMessage | None = None
 
     for _ in range(MAX_TOOL_ITERATIONS):
@@ -141,10 +213,35 @@ async def run_story_ai_chat(
                 tool_output = f"Error: unknown tool '{tool_name}'"
             else:
                 tool_output = str(await tool_fn.ainvoke(tool_args))
+                try:
+                    parsed_output = json.loads(tool_output)
+                except ValueError:
+                    parsed_output = None
+                if (
+                    isinstance(parsed_output, dict)
+                    and parsed_output.get("queued") is True
+                    and parsed_output.get("job_id")
+                ):
+                    try:
+                        job_type_raw = parsed_output.get("job_type") or (
+                            JobType.CHARACTER_IMAGE.value
+                            if tool_name == "generate_character_reference"
+                            else JobType.COMIC_RENDER.value
+                        )
+                        queued_jobs.append(
+                            QueuedJobRead(
+                                job_id=UUID(str(parsed_output["job_id"])),
+                                job_type=JobType(str(job_type_raw)),
+                                status=JobStatus.QUEUED,
+                            )
+                        )
+                    except (ValueError, TypeError):
+                        pass
 
             lc_messages.append(ToolMessage(content=tool_output, tool_call_id=tool_id))
 
-    reply_text = _extract_reply_text(ai_reply_msg) if ai_reply_msg is not None else ""
+    raw_reply = _extract_reply_text(ai_reply_msg) if ai_reply_msg is not None else ""
+    reply_text, suggested_actions = _extract_suggested_actions(raw_reply)
     if not reply_text:
         reply_text = "Updated your story."
 
@@ -156,24 +253,44 @@ async def run_story_ai_chat(
         content=user_message,
         sequence_number=next_seq,
     )
+    session.add(user_msg_row)
+    await session.flush()
+
+    await session.refresh(story)
+    updated_story = await load_story_full(session, story)
+    if not suggested_actions:
+        suggested_actions = _fallback_suggested_actions(updated_story, active_mode)
+
+    structured_data: dict[str, Any] = {"suggested_actions": suggested_actions}
+    if tool_calls_made:
+        structured_data["tool_calls"] = tool_calls_made
+    if queued_jobs:
+        structured_data["jobs"] = [
+            {
+                "job_id": str(j.job_id),
+                "job_type": j.job_type.value,
+                "status": j.status.value,
+            }
+            for j in queued_jobs
+        ]
+
     ai_msg_row = ConversationMessage(
         conversation_id=conv.id,
         role=ConversationRole.ASSISTANT,
         message_type=MessageType.TEXT,
         content=reply_text,
-        structured_data={"tool_calls": tool_calls_made} if tool_calls_made else None,
+        structured_data=structured_data,
         sequence_number=next_seq + 1,
     )
-    session.add(user_msg_row)
     session.add(ai_msg_row)
     await session.commit()
-    await session.refresh(story)
 
-    updated_story = await load_story_full(session, story)
     return StoryChatResponse(
         reply=reply_text,
         mode=active_mode,
         tool_calls_made=tool_calls_made,
+        jobs=queued_jobs,
+        suggested_actions=suggested_actions,
         story=updated_story,
     )
 

@@ -613,6 +613,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
             {
                 "queued": True,
                 "job_id": str(job.id),
+                "job_type": job.job_type.value,
                 "character_id": str(char.id),
                 "character_name": char.name,
             }
@@ -861,6 +862,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
             {
                 "queued": True,
                 "job_id": str(job.id),
+                "job_type": job.job_type.value,
                 "page_id": str(page.id),
                 "page_number": page.page_number,
             }

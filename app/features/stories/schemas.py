@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.models.enums import (
     ApprovalStatus,
@@ -16,6 +16,8 @@ from app.core.models.enums import (
     CreationMode,
     CreationStage,
     DecisionStatus,
+    JobStatus,
+    JobType,
     MessageType,
     PanelStatus,
     SceneStatus,
@@ -396,10 +398,39 @@ class StoryChatRequest(BaseModel):
     mode: CreationMode | None = None
 
 
+class QueuedJobRead(BaseModel):
+    """Summary of a background AIJob queued during a chat turn."""
+
+    job_id: uuid.UUID
+    job_type: JobType
+    status: JobStatus = JobStatus.QUEUED
+
+
+class AIJobRead(BaseModel):
+    """Full status and result payload for a background AIJob."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    story_id: uuid.UUID
+    job_type: JobType
+    status: JobStatus
+    input_payload: dict = Field(default_factory=dict)
+    output_payload: dict | None = None
+    error_message: str | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 class StoryChatResponse(BaseModel):
     """AI response along with the updated full story model."""
 
     reply: str
     mode: CreationMode
     tool_calls_made: list[str] = Field(default_factory=list)
+    jobs: list[QueuedJobRead] = Field(default_factory=list)
+    suggested_actions: list[str] = Field(default_factory=list)
     story: StoryFull
