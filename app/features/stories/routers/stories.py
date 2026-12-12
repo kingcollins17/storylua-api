@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from uuid import UUID
 
 from fastapi import APIRouter, Body, HTTPException, Query, status
+from sqlalchemy import func
 from sqlmodel import select
 
 from app.core.deps import (
@@ -85,27 +87,45 @@ async def create_story(
 
 @router.get(
     "",
-    response_model=BaseResponse[list[StoryBrief]],
+    response_model=BaseResponse[PaginatedData[StoryBrief]],
     summary="List current user's stories",
 )
 async def list_stories(
     actor: ActorDep,
     session: SessionDep,
-    limit: int = Query(default=50, le=100),
-    offset: int = Query(default=0, ge=0),
-) -> BaseResponse[list[StoryBrief]]:
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=20, ge=1, le=100),
+) -> BaseResponse[PaginatedData[StoryBrief]]:
     try:
+        base_filter = (
+            Story.owner_id == actor.owner_id,
+            Story.deleted_at.is_(None),  # type: ignore[union-attr]
+        )
+        count_res = await session.exec(
+            select(func.count()).select_from(Story).where(*base_filter)
+        )
+        total = int(count_res.one())
+        total_pages = math.ceil(total / per_page) if total else 0
+        offset = (page - 1) * per_page
+
         stmt = (
             select(Story)
-            .where(Story.owner_id == actor.owner_id, Story.deleted_at.is_(None))  # type: ignore[union-attr]
+            .where(*base_filter)
             .order_by(Story.updated_at.desc())  # type: ignore[union-attr]
             .offset(offset)
-            .limit(limit)
+            .limit(per_page)
         )
         result = await session.exec(stmt)
+        items = [StoryBrief.model_validate(s) for s in result.all()]
         return BaseResponse(
             detail="Stories retrieved",
-            data=[StoryBrief.model_validate(s) for s in result.all()],
+            data=PaginatedData(
+                items=items,
+                page=page,
+                per_page=per_page,
+                total=total,
+                total_pages=total_pages,
+            ),
         )
     except HTTPException:
         raise

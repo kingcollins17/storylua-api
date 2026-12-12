@@ -56,6 +56,7 @@ class StoryBrief(BaseModel):
     id: uuid.UUID
     title: str
     initial_idea: str
+    genre: list[str] = Field(default_factory=list)
     status: StoryStatus
     current_stage: CreationStage
     creation_mode: CreationMode

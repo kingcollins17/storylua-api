@@ -415,7 +415,8 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
             entity = col_desc["entity"]
             is_count = entity is None
             if is_count:
-                entity = ConversationMessage
+                from_name = getattr(stmt.get_final_froms()[0], "name", "")  # type: ignore[attr-defined]
+                entity = Story if from_name == "stories" else ConversationMessage
             items = list(store.get(entity, []))
             for criterion in getattr(stmt, "_where_criteria", ()):
                 left = getattr(criterion, "left", None)
@@ -689,6 +690,21 @@ def test_story_ai_chat_updates_db_and_returns_full_story() -> None:
             assert rendered_page["status"] == "rendered"
             assert "Panel 1:" in rendered_page["generation_prompt"]
             assert len(store[PageAsset]) == 1
+
+            # List stories with page/per_page pagination and genre included
+            list_res = client.get(
+                "/api/v1/stories?page=1&per_page=10",
+                headers={"Authorization": f"Bearer {guest_token}"},
+            )
+            assert list_res.status_code == 200
+            list_data = list_res.json()["data"]
+            assert list_data["page"] == 1
+            assert list_data["per_page"] == 10
+            assert list_data["total"] == 1
+            assert list_data["total_pages"] == 1
+            assert len(list_data["items"]) == 1
+            assert list_data["items"][0]["title"] == "Skyline Noir"
+            assert list_data["items"][0]["genre"] == ["noir", "sci-fi"]
 
             # Delete scene -> cascades to ComicPage, ComicPanel, PageAsset, and Asset
             del_scene_res = client.delete(
