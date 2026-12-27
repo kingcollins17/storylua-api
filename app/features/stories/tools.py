@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from langchain_core.tools import BaseTool, tool
+from pydantic import BeforeValidator
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -61,6 +62,17 @@ _CHARACTER_ROLE_ALIASES: dict[str, CharacterRole] = {
 }
 
 
+def _coerce_str_field(value: Any) -> Any:
+    """Join list values from LLM tool calls into a comma-separated string."""
+    if isinstance(value, list):
+        cleaned = [str(item).strip() for item in value if str(item).strip()]
+        return ", ".join(cleaned) if cleaned else None
+    return value
+
+
+StrOrListField = Annotated[str | None, BeforeValidator(_coerce_str_field)]
+
+
 def _coerce_character_role(role: str) -> CharacterRole:
     """Normalize common role descriptions/aliases into a valid CharacterRole."""
     normalized = role.strip().lower().replace("-", " ")
@@ -94,7 +106,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         tone: list[str] | None = None,
         themes: list[str] | None = None,
         art_style: str | None = None,
-        target_audience: str | None = None,
+        target_audience: StrOrListField = None,
         current_stage: str | None = None,
         status: str | None = None,
         compressed_summary: str | None = None,
@@ -143,7 +155,7 @@ def build_story_tools(session: AsyncSession, story: Story) -> list[BaseTool]:
         genre: list[str] | None = None,
         tone: list[str] | None = None,
         themes: list[str] | None = None,
-        target_audience: str | None = None,
+        target_audience: StrOrListField = None,
         compressed_summary: str | None = None,
     ) -> str:
         """Create or update the current story concept and save an ultra-compressed 1-line summary."""

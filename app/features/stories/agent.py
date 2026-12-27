@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from pydantic import ValidationError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -217,7 +218,10 @@ async def run_story_ai_chat(
             if tool_fn is None:
                 tool_output = f"Error: unknown tool '{tool_name}'"
             else:
-                tool_output = str(await tool_fn.ainvoke(tool_args))
+                try:
+                    tool_output = str(await tool_fn.ainvoke(tool_args))
+                except ValidationError as exc:
+                    tool_output = f"Error: invalid arguments for tool '{tool_name}': {exc}"
                 try:
                     parsed_output = json.loads(tool_output)
                 except ValueError:
